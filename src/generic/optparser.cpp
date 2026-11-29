@@ -164,7 +164,7 @@ static bool ParseVectorArg(const char* s, multi_array<double,1> &out)
 
    if (vals.empty()) { return false; }
 
-   out.resize({vals.size()});
+   out.resize({static_cast<Index>(vals.size())});
    for (Index i = 0; i < vals.size(); i++) { out(i) = vals[i]; }
    return true;
 }

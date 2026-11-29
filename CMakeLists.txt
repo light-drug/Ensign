@@ -334,7 +334,12 @@ add_library(Ensign
 )
 endif()
 
-target_sources(Ensign PRIVATE src/generic/optparser.cpp)
+if(CUDA_ENABLED)
+  target_sources(Ensign PRIVATE src/generic/optparser.cu)
+else()
+  target_sources(Ensign PRIVATE src/generic/optparser.cpp)
+endif()
+
 add_library(Ensign::Ensign ALIAS Ensign)
 add_dependencies(Ensign fftw eigen)
 if(${NETCDF_ADD_DEPENDENCY})
