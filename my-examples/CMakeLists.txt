@@ -19,3 +19,8 @@ if(NOT CUDA_ENABLED)
   add_executable(vlasov_poisson1D_test vlasov_poisson1D_test.cpp)
   target_link_libraries(vlasov_poisson1D_test PRIVATE Ensign::Ensign)
 endif()
+
+if(NOT CUDA_ENABLED)
+  add_executable(vlasov_poisson1D_BUGadapt_test vlasov_poisson1D_BUGadapt_test.cpp)
+  target_link_libraries(vlasov_poisson1D_BUGadapt_test PRIVATE Ensign::Ensign)
+endif()

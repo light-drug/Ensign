@@ -7,6 +7,7 @@
 #include <generic/fft.hpp>
 #include <generic/netcdf.hpp>
 #include <generic/kernels.hpp>
+#include <generic/timer.hpp>
 
 #include <generic/optparser.hpp>
 #include <algorithm>
@@ -464,6 +465,20 @@ private:
   mat dL_plus_wind, dL_neg_wind, transport_neg, rhs;
 };
 
+/*
+nohup ./vlasov_poisson1D_test -nx 500 -nv 500 \
+  -plot 1 -cfl 0.4e0 -delta 0.5e0 \
+  -omp_threads 50 -Tplot "[0.e0 4.e0, 16.e0, 40.e0, 50.e0]" -r 80 -output 100 \
+  > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/run_strong.log \
+  2>&1 &
+
+ nohup ./vlasov_poisson1D_test -nx 500 -nv 500 \
+  -plot 1 -cfl 0.4e0 -delta 0.01e0 \
+  -omp_threads 50 -Tplot "[0.e0 4.e0, 16.e0, 40.e0, 50.e0]" -r 80 -output 100 \
+  > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/run_weak.log \
+  2>&1 & 
+*/
+
 int main(int argc, char** argv)
 {
   std::string OutputDir = "result/vlasov_poisson1D_test";
@@ -477,6 +492,7 @@ int main(int argc, char** argv)
   double x2 = 4.e0 * M_PI;
   double v1 = -6.e0;
   double v2 = 6.e0;
+  double delta = 0.5e0;
   int rank = 10;
   int nx = 100;
   int nv = 100;
@@ -484,6 +500,7 @@ int main(int argc, char** argv)
   int snapshots = 0;
   int plot = 0;
   int output_gap = 10;
+  int timing = 1;
 
   vec Tplot;
 
@@ -491,6 +508,7 @@ int main(int argc, char** argv)
   options.AddOption(&device, "-device", "--device", "Simulation device only by <CPU> now");
   options.AddOption(&problem, "-problem", "--problem", "Initial condition (ll or ts)");
   options.AddOption(&cfl, "-cfl", "--cfl", "CFL condition numbers");
+  options.AddOption(&delta, "-delta", "--delta", "delta for the initial distribution function");
   options.AddOption(&rank, "-r", "--rank", "Simulation rank");
   options.AddOption(&nx, "-nx", "--nx", "Grid point counts in space as a quoted list");
   options.AddOption(&nv, "-nv", "--nv", "Grid point counts in velocity as a quoted list");
@@ -500,6 +518,7 @@ int main(int argc, char** argv)
   options.AddOption(&plot, "-plot", "--plot", "whether to plot (>0 means plot while Tplot)");
   options.AddOption(&Tplot, "-Tplot", "--Tplot", "The plot time while simulating");
   options.AddOption(&output_gap, "-output", "--outputgap", "Output interval in time steps.");
+  options.AddOption(&timing, "-timing", "--timing", "Whether timing during each step.");
   options.ParseCheck();
 
 
@@ -516,6 +535,8 @@ int main(int argc, char** argv)
   }
   #endif
 
+  if(timing > 0) { Ensign::gt::start("Total time"); };
+  if(timing > 0) { Ensign::gt::start("Initialization"); };
   mind<dim> N_xx = {nx};
   mind<dim> N_vv = {nv};  
   mfp<dim2> lim_xx = {x1, x2}; // Limits for box [x1,x2] {x1,x2}
@@ -524,11 +545,10 @@ int main(int argc, char** argv)
   grid_info<dim> mesh(r, N_xx, N_vv, lim_xx, lim_vv);
 
   vec fx({mesh.dxx_mult});
-  componentwise_vec_omp(mesh.N_xx, [&fx, &mesh](Index idx, mind<dim> i) {
-    double delta1 = 0.01;
+  componentwise_vec_omp(mesh.N_xx, [&fx, &mesh, &delta](Index idx, mind<dim> i) {
     double kappa1 = 0.5;
     mfp<dim> x  = mesh.x(i);
-    fx(idx) = 1.0 + delta1 * std::cos(kappa1*x[0]);
+    fx(idx) = 1.0 + delta * std::cos(kappa1*x[0]);
   });
 
   vec fv({mesh.dvv_mult});
@@ -563,7 +583,7 @@ int main(int argc, char** argv)
     Ensign::inner_product_from_const_weight(mesh.h_xx[0], mesh.dxx_mult);
   std::function<double(double*,double*)> ip_vv = 
     Ensign::inner_product_from_const_weight(mesh.h_vv[0], mesh.dvv_mult);
-  initialize(low_rank_solver, X0, V0, ip_xx, ip_vv, blas);
+  Ensign::initialize(low_rank_solver, X0, V0, ip_xx, ip_vv, blas);
 
   // C1, C2 compute preparation
   coeff_C compute_C(sl, mesh);
@@ -595,10 +615,16 @@ int main(int argc, char** argv)
   double trun = 0.e0;
   double dt = 0.e0;
   int step_count = 0;
+  std::vector<double> E_energy_history;
+  std::vector<double> T_history;
+  double E_energy;
   mat X_temp, V_temp, K_temp;
   X_temp.resize({mesh.dxx_mult, mesh.r});
   V_temp.resize({mesh.dvv_mult, mesh.r});
   K_temp.resize({mesh.dxx_mult, mesh.r});
+  if(timing > 0) { Ensign::gt::stop("Initialization"); };
+
+  if(timing > 0) { Ensign::gt::start("Simulation"); };
   for (Index idx = 0; idx < Tplot.shape()[0]; ++idx)
   {
     const double tstop = Tplot(idx);
@@ -610,6 +636,7 @@ int main(int argc, char** argv)
                                 "_r" + std::to_string(mesh.r) +
                                 "_o" + std::to_string(1) +
                                 "_cfl" + std::to_string(cfl) +
+                                "_delta" + std::to_string(delta) +
                                 "_T" + std::to_string(tstop) +
                                 "_f.dat";
       outFile_f.open(OutputDir + "/" + filename_f);
@@ -617,12 +644,23 @@ int main(int argc, char** argv)
     }
     while (trun < tstop)
     {
+      if(timing > 0) { Ensign::gt::start("Time integration"); };
+      if(timing > 0) { Ensign::gt::start("K step"); };
       // compute K and store it in low_rank_solver.X
       X_temp = low_rank_solver.X;
       blas.matmul(X_temp, low_rank_solver.S, low_rank_solver.X);
 
       // based on K and V to compute E
       compute_E(low_rank_solver.X, low_rank_solver.V, E, blas);
+      #ifdef __OPENMP__
+      #pragma omp parallel for reduction(+:E_energy)
+      #endif
+      for(Index i = 0; i < mesh.dxx_mult; i++){
+        E_energy += 0.5*(pow(E(i),2)) * mesh.h_xx[0];
+      };
+      E_energy_history.push_back(E_energy);
+      T_history.push_back(trun);
+      E_energy = 0.e0;
 
       // setdt based on CFL condition number
       dt = std::min(setdt(mesh, cfl, E), tstop - trun);
@@ -633,21 +671,25 @@ int main(int argc, char** argv)
       K_step(dt, low_rank_solver.X, E, 
             C1_plus_wind, C1_neg_wind,
             C2_plus_wind, C2_neg_wind);
-      compute_E(low_rank_solver.X, low_rank_solver.V, E, blas); // update E based on new K
+      // compute_E(low_rank_solver.X, low_rank_solver.V, E, blas); // update E based on new K
       QR(low_rank_solver.X, low_rank_solver.S, ip_xx);
+      if(timing > 0) { Ensign::gt::stop("K step"); };
 
       // S_step
+      if(timing > 0) { Ensign::gt::start("S step"); };
       compute_D(low_rank_solver.X, E, D1_plus_wind, D1_neg_wind, 
                 D2_plus_wind, D2_neg_wind, blas);
       S_step(dt, low_rank_solver.S, E,
             C1_plus_wind, C1_neg_wind, C2_plus_wind, C2_neg_wind,
             D1_plus_wind, D1_neg_wind, D2_plus_wind, D2_neg_wind);
-      blas.matmul(low_rank_solver.X, low_rank_solver.S, K_temp);
-      compute_E(K_temp, low_rank_solver.V, E, blas);
+      // blas.matmul(low_rank_solver.X, low_rank_solver.S, K_temp);
+      // compute_E(K_temp, low_rank_solver.V, E, blas);
+      if(timing > 0) { Ensign::gt::stop("S step"); };
 
       // L_step
-      compute_D(low_rank_solver.X, E, D1_plus_wind, D1_neg_wind, 
-                D2_plus_wind, D2_neg_wind, blas);
+      if(timing > 0) { Ensign::gt::start("L step"); };
+      // compute_D(low_rank_solver.X, E, D1_plus_wind, D1_neg_wind, 
+      //           D2_plus_wind, D2_neg_wind, blas);
       V_temp = low_rank_solver.V;
       blas.matmul_transb(V_temp, low_rank_solver.S, low_rank_solver.V); // compute L
       L_step(dt, low_rank_solver.V, 
@@ -655,9 +697,11 @@ int main(int argc, char** argv)
             D2_plus_wind, D2_neg_wind);
       QR(low_rank_solver.V, low_rank_solver.S, ip_vv);
       Ensign::Matrix::transpose_inplace(low_rank_solver.S);
+      if(timing > 0) { Ensign::gt::stop("L step"); };
 
       trun += dt;
       step_count++;
+      if(timing > 0) { Ensign::gt::stop("Time integration"); };
       if (output_gap > 0 && step_count % output_gap == 0)
       {
         std::cout << "Trun = " << trun << ", dt = " << dt << std::endl;
@@ -666,8 +710,7 @@ int main(int argc, char** argv)
 
     if (plot > 0)
     {
-      // full() returns f(x_i, v_j) = (X S V^T)(i, j).
-      // Match Ensign::dump: one value per line, x index varying fastest.
+      if(timing > 0) { Ensign::gt::start("Write f"); };
       const mat f_full = low_rank_solver.full(blas);
       for (Index j = 0; j < mesh.dvv_mult; ++j)
         for (Index i = 0; i < mesh.dxx_mult; ++i)
@@ -675,8 +718,32 @@ int main(int argc, char** argv)
                     << mesh.v(0, j) << " "
                     << f_full(i, j) << "\n";
       outFile_f.close();
+      if(timing > 0) { Ensign::gt::stop("Write f"); };
     }
   }
+  if (plot > 0)
+  {
+    if(timing > 0) { Ensign::gt::start("Write E"); };
+    std::string filename_E = "X" + std::to_string(mesh.dxx_mult) +
+                              "_V" + std::to_string(mesh.dvv_mult) +
+                              "_r" + std::to_string(mesh.r) +
+                              "_o" + std::to_string(1) +
+                              "_cfl" + std::to_string(cfl) +
+                              "_delta" + std::to_string(delta) +
+                              "_E.dat";
+    std::ofstream outFile_E;
+    outFile_E.open(OutputDir + "/" + filename_E);
+    outFile_E << std::scientific  << std::setprecision(16);
+    for (size_t i = 0; i < E_energy_history.size(); ++i)
+      outFile_E << T_history[i] << " " 
+                << E_energy_history[i] << "\n";
+    outFile_E.close();
+    if(timing > 0) { Ensign::gt::stop("Write E"); };
+  }
+  if(timing > 0) { Ensign::gt::stop("Simulation"); };
+  if(timing > 0) { Ensign::gt::stop("Total time"); };
+  if(timing > 0) { Ensign::gt::print(); };
+  
   return 0;
 };
 
