@@ -477,6 +477,13 @@ nohup ./vlasov_poisson1D_test -nx 500 -nv 500 \
   -omp_threads 50 -Tplot "[0.e0 4.e0, 16.e0, 40.e0, 50.e0]" -r 80 -output 100 \
   > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/run_weak.log \
   2>&1 & 
+
+nohup ./vlasov_poisson1D_test -nx 500 -nv 500 \
+  -plot 1 -cfl 0.8e0 -delta 0.05e0 -problem "TwoSteam"\
+  -omp_threads 50 -Tplot "[0.e0 4.e0, 16.e0, 40.e0, 50.e0]" -r 80 -output 100 \
+  > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/run_strong.log \
+  2>&1 &
+
 */
 
 int main(int argc, char** argv)
@@ -486,7 +493,7 @@ int main(int argc, char** argv)
   constexpr int dim = 1;
   constexpr int dim2 = 2 * dim;
   std::string device = "CPU";
-  std::string problem = "ll";
+  std::string problem = "LandauDamping";
   double cfl = 0.8e0;
   double x1 = 0.e0;
   double x2 = 4.e0 * M_PI;
@@ -545,18 +552,41 @@ int main(int argc, char** argv)
   grid_info<dim> mesh(r, N_xx, N_vv, lim_xx, lim_vv);
 
   vec fx({mesh.dxx_mult});
-  componentwise_vec_omp(mesh.N_xx, [&fx, &mesh, &delta](Index idx, mind<dim> i) {
-    double kappa1 = 0.5;
-    mfp<dim> x  = mesh.x(i);
-    fx(idx) = 1.0 + delta * std::cos(kappa1*x[0]);
-  });
-
   vec fv({mesh.dvv_mult});
-  componentwise_vec_omp(mesh.N_vv, [&fv, &mesh](Index idx, mind<dim> i) {
-    mfp<dim> v  = mesh.v(i);
-    fv(idx) = (1.0/(sqrt(pow(2*M_PI, dim)))) * exp(-(std::pow(v[0], 2)) / 2.0);
-  });
-  
+  std::string prefix;
+  if (problem == "LandauDamping") {
+
+    componentwise_vec_omp(mesh.N_xx, [&fx, &mesh, &delta](Index idx, mind<dim> i) {
+      double kappa1 = 0.5;
+      mfp<dim> x  = mesh.x(i);
+      fx(idx) = 1.0 + delta * std::cos(kappa1*x[0]);
+    });
+    
+    componentwise_vec_omp(mesh.N_vv, [&fv, &mesh](Index idx, mind<dim> i) {
+      mfp<dim> v  = mesh.v(i);
+      fv(idx) = (1.0/(sqrt(pow(2*M_PI, dim)))) * exp(-(std::pow(v[0], 2)) / 2.0);
+    });
+    prefix = "LandauDamping_";
+
+  } else if (problem == "TwoStream") {
+
+    componentwise_vec_omp(mesh.N_xx, [&fx, &mesh, &delta](Index idx, mind<dim> i) {
+      double kappa1 = 0.5;
+      mfp<dim> x  = mesh.x(i);
+      fx(idx) = 1.0 + delta * std::cos(kappa1*x[0]);
+    });
+    
+    componentwise_vec_omp(mesh.N_vv, [&fv, &mesh](Index idx, mind<dim> i) {
+      mfp<dim> v  = mesh.v(i);
+      fv(idx) = (1.0/(sqrt(pow(2*M_PI, dim)))) * std::pow(v[0],2) * exp(-(std::pow(v[0], 2)) / 2.0);
+    });
+    prefix = "TwoStream_";
+  } else {
+    cout << "ERROR: problem " << problem << " not found." << endl;
+    exit(1);
+  };
+
+
   std::vector<const double*> X0, V0;
   X0.push_back(fx.begin());
   V0.push_back(fv.begin());
@@ -639,6 +669,7 @@ int main(int argc, char** argv)
                                 "_delta" + std::to_string(delta) +
                                 "_T" + std::to_string(tstop) +
                                 "_f.dat";
+      filename_f = prefix + filename_f;
       outFile_f.open(OutputDir + "/" + filename_f);
       outFile_f << std::scientific  << std::setprecision(16);
     }
