@@ -159,20 +159,20 @@ void operator()(mat& V, mat& C1_plus_wind, mat& C1_neg_wind,
   coeff(V, V, weights_neg, C1_neg_wind, blas);
 
   // compute dV
+  double inv_hv = 1.e0 / mesh.h_vv[0];
   componentwise_mat_omp(
     mesh.N_vv,
     mesh.r,
-    [this, &V](Index idx, mind<1> i, Index ri) {
+    [this, &V, &inv_hv](Index idx, mind<1> i, Index ri) {
       const Index n = mesh.dvv_mult;
-      const double hv = mesh.h_vv[0];
 
       // 网格外的虚拟点取 0
       const double center = V(idx, ri);
-      const double left  = (idx > 0)     ? V(idx - 1, ri) : 0.0;
-      const double right = (idx + 1 < n) ? V(idx + 1, ri) : 0.0;
+      const double left  = (idx > 0)     ? V(idx - 1, ri) : 0.e0;
+      const double right = (idx + 1 < n) ? V(idx + 1, ri) : 0.e0;
 
-      dV_plus_wind(idx, ri) = (center - left) / hv;
-      dV_neg_wind(idx, ri)  = (right - center) / hv;
+      dV_plus_wind(idx, ri) = (center - left) * inv_hv;
+      dV_neg_wind(idx, ri)  = (right - center) * inv_hv;
   }); 
 
   // C2
@@ -204,11 +204,6 @@ void operator()(mat& X, const vec& E,
                 mat& D1_plus_wind, mat& D1_neg_wind, 
                 mat& D2_plus_wind, mat& D2_neg_wind, 
                 const Ensign::Matrix::blas_ops& blas) {
-  // Initialize we
-  vec x({mesh.dxx_mult});
-  componentwise_vec_omp(mesh.N_xx, [this, &x](Index idx, mind<1> i) {
-    x(idx) = mesh.x(0, i[0]);
-  });
 
   #ifdef __OPENMP__
   #pragma omp parallel for
@@ -223,23 +218,23 @@ void operator()(mat& X, const vec& E,
   coeff(X, X, weights_neg, D1_neg_wind, blas);
 
   // compute dX
+  double inv_hx = 1.e0 / mesh.h_xx[0];
   componentwise_mat_omp(
     mesh.N_xx,
     mesh.r,
-    [this, &X](Index idx, mind<1> i, Index ri) {
+    [this, &X, &inv_hx](Index idx, mind<1> i, Index ri) {
       const Index n = mesh.dxx_mult;
-      const double hx = mesh.h_xx[0];
 
       // X 取周期边界条件
       const double center = X(idx, ri);
       const double left  = (idx > 0)     ? X(idx - 1, ri) : X(n-1, ri);
       const double right = (idx + 1 < n) ? X(idx + 1, ri) : X(0, ri);
 
-      dX_plus_wind(idx, ri) = (center - left) / hx;
-      dX_neg_wind(idx, ri)  = (right - center) / hx;
+      dX_plus_wind(idx, ri) = (center - left) * inv_hx;
+      dX_neg_wind(idx, ri)  = (right - center) * inv_hx;
   }); 
 
-  // C2
+  // D2
   coeff(X, dX_plus_wind, mesh.h_xx[0], D2_plus_wind, blas);
   coeff(X, dX_neg_wind, mesh.h_xx[0], D2_neg_wind, blas);
 };
@@ -261,8 +256,9 @@ struct electric_field {
     const double hx = mesh.h_xx[0];
     const double inv_hx2 = 1.0 / (hx * hx);
     for (Index i = 0; i < n; ++i) {
-      for (Index j = 0; j < n; ++j)
+      for (Index j = 0; j < n; ++j) {
         solver.A(i, j) = 0.0;
+      }
       // -phi_xx with periodic neighbors. Use += because they coincide for n <= 2.
       solver.A(i, i) += 2.0 * inv_hx2;
       solver.A(i, (i + n - 1) % n) -= inv_hx2;
@@ -276,23 +272,23 @@ struct electric_field {
 
   void operator()(const mat& K, const mat& V, vec& E, const Ensign::Matrix::blas_ops& blas) {
     // -phi_xx = 1 - integral f dv, E = -phi_x.
-    integrate(V, -mesh.h_vv[0], int_V, blas);
+    const Index n = mesh.dxx_mult;
+    Ensign::integrate(V, -mesh.h_vv[0], int_V, blas);
     blas.matvec(K, int_V, phi);
     phi += 1.0;
 
     // The periodic Poisson equation requires a zero-mean right-hand side.
-    double mean = 0.0;
-    const Index n = mesh.dxx_mult;
-    for (Index i = 0; i < n; ++i)
-      mean += phi(i);
-    mean /= static_cast<double>(n);
-    for (Index i = 0; i < n; ++i)
-      phi(i) -= mean;
+    // double mean = 0.0;
+    // for (Index i = 0; i < n; ++i)
+    //   mean += phi(i);
+    // mean /= static_cast<double>(n);
+    // for (Index i = 0; i < n; ++i)
+    //   phi(i) -= mean;
 
     solver.solve(phi);
     const double inv_2hx = 0.5 / mesh.h_xx[0];
     for (Index i = 0; i < n; ++i)
-      E(i) = -(phi((i + 1) % n) - phi((i + n - 1) % n)) * inv_2hx;
+      E(i) = - (phi((i + 1) % n) - phi((i + n - 1) % n)) * inv_2hx;
   }
 
 private:
@@ -324,7 +320,9 @@ struct KSL_K_step {
     : mesh(_mesh), blas(_blas),
       dK_plus_wind({mesh.dxx_mult, mesh.r}),
       dK_neg_wind({mesh.dxx_mult, mesh.r}),
-      transport_neg({mesh.dxx_mult, mesh.r}), rhs({mesh.dxx_mult, mesh.r}) {
+      transport_plus({mesh.dxx_mult, mesh.r}),
+      transport_neg({mesh.dxx_mult, mesh.r}), 
+      rhs({mesh.dxx_mult, mesh.r}) {
   }
 
   void operator()(double dt, mat& K, const vec& E, 
@@ -341,13 +339,13 @@ struct KSL_K_step {
         dK_neg_wind(i, j) = (K(right, j) - K(i, j)) * inv_hx;
       });
     // K * C^T
-    blas->matmul_transb(dK_plus_wind, C1_plus_wind, rhs);
+    blas->matmul_transb(dK_plus_wind, C1_plus_wind, transport_plus);
     blas->matmul_transb(dK_neg_wind, C1_neg_wind, transport_neg);
     // componentwise_mat_omp(mesh.N_xx, mesh.r,
     //   [this](Index i, mind<1>, Index j) {
     //     rhs(i, j) = - rhs(i, j) - transport_neg(i, j);
     //   });
-    rhs = rhs * (-1.e0) - transport_neg;
+    rhs = (transport_plus + transport_neg) * (-1.e0);
 
     // f_t + v f_x - E f_v = 0, so velocity advection has speed -E.
     // Positive E uses the forward derivative; negative E uses the backward one.
@@ -355,8 +353,9 @@ struct KSL_K_step {
       [this, &K, &E, &C2_plus_wind, &C2_neg_wind](Index i, mind<1>, Index j) {
         const mat& C2 = E(i) >= 0.0 ? C2_neg_wind : C2_plus_wind;
         double source = 0.0;
-        for (Index k = 0; k < mesh.r; ++k)
+        for (Index k = 0; k < mesh.r; ++k) {
           source += K(i, k) * C2(j, k);
+        }
         rhs(i, j) += E(i) * source;
       });
 
@@ -371,7 +370,8 @@ struct KSL_K_step {
 private:
   grid_info<1> mesh;
   const Ensign::Matrix::blas_ops* blas;
-  mat dK_plus_wind, dK_neg_wind, transport_neg, rhs;
+  mat dK_plus_wind, dK_neg_wind;
+  mat transport_plus, transport_neg, rhs;
 };
 
 struct KSL_S_step {
@@ -391,16 +391,26 @@ struct KSL_S_step {
                   const mat& D2_plus_wind, const mat& D2_neg_wind) {    
     // The S substep is minus the projection of the Vlasov right-hand side.
     // D2+/- use backward/forward x differences and C1+/- contain v > 0 / v <= 0.
-    auto product = [this, &S](const mat& D, const mat& C, mat& out) {
-      // D * S * C^T
-      blas->matmul_transb(S, C, rhs);
-      blas->matmul(D, rhs, out);
-    };
-    product(D2_plus_wind, C1_plus_wind, transport_v_plus);
-    product(D2_neg_wind, C1_neg_wind, transport_v_neg);
-    // Velocity advection speed is -E: E > 0 uses forward v differences.
-    product(D1_plus_wind, C2_neg_wind, transport_E_plus);
-    product(D1_neg_wind, C2_plus_wind, transport_E_neg);
+    // auto product = [this, &S](const mat& D, const mat& C, mat& out) {
+    //   // D * S * C^T
+    //   blas->matmul_transb(S, C, rhs);
+    //   blas->matmul(D, rhs, out);
+    // };
+    mat temp({mesh.r, mesh.r});
+    blas->matmul_transb(S, C1_plus_wind, temp);
+    blas->matmul(D2_plus_wind, temp, transport_v_plus);
+    blas->matmul_transb(S, C1_neg_wind, temp);
+    blas->matmul(D2_neg_wind, temp, transport_v_neg);
+    blas->matmul_transb(S, C2_neg_wind, temp);
+    blas->matmul(D1_plus_wind, temp, transport_E_plus);
+    blas->matmul_transb(S, C2_plus_wind, temp);
+    blas->matmul(D1_neg_wind, temp, transport_E_neg);
+
+    // product(D2_plus_wind, C1_plus_wind, transport_v_plus);
+    // product(D2_neg_wind, C1_neg_wind, transport_v_neg);
+    // // Velocity advection speed is -E: E > 0 uses forward v differences.
+    // product(D1_plus_wind, C2_neg_wind, transport_E_plus);
+    // product(D1_neg_wind, C2_plus_wind, transport_E_neg);
 
     S += (transport_v_plus + transport_v_neg - transport_E_plus - transport_E_neg) * dt;
   }
@@ -432,8 +442,8 @@ struct KSL_L_step {
     componentwise_mat_omp(mesh.N_vv, mesh.r,
       [this, &L, &n ,&inv_hv](Index i, mind<1>, Index j) {
         const double center = L(i, j);
-        const double left  = (i > 0)     ? L(i - 1, j) : 0.0;
-        const double right = (i + 1 < n) ? L(i + 1, j) : 0.0;
+        const double left  = (i > 0)     ? L(i - 1, j) : 0.e0;
+        const double right = (i + 1 < n) ? L(i + 1, j) : 0.e0;
 
         dL_plus_wind(i, j) = (center - left) * inv_hv;
         dL_neg_wind(i, j) = (right - center) * inv_hv;
@@ -451,7 +461,9 @@ struct KSL_L_step {
         const mat& D2 = mesh.v(0, i) >= 0.0 ? D2_plus_wind : D2_neg_wind;
         double source = 0.0;
         for (Index k = 0; k < mesh.r; ++k)
+        {
           source += L(i, k) * D2(j, k);
+        };
         rhs(i, j) -= v * source;
       });
 
@@ -468,20 +480,20 @@ private:
 /*
 nohup ./vlasov_poisson1D_test -nx 500 -nv 500 \
   -plot 1 -cfl 0.4e0 -delta 0.5e0 \
-  -omp_threads 50 -Tplot "[0.e0 4.e0, 16.e0, 40.e0, 50.e0]" -r 80 -output 100 \
+  -omp_threads 50 -Tplot "[0.e0, 4.e0, 16.e0, 40.e0, 50.e0]" -r 80 -output 100 \
   > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/run_strong.log \
   2>&1 &
 
  nohup ./vlasov_poisson1D_test -nx 500 -nv 500 \
   -plot 1 -cfl 0.4e0 -delta 0.01e0 \
-  -omp_threads 50 -Tplot "[0.e0 4.e0, 16.e0, 40.e0, 50.e0]" -r 80 -output 100 \
+  -omp_threads 50 -Tplot "[0.e0, 4.e0, 16.e0, 40.e0, 50.e0]" -r 80 -output 100 \
   > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/run_weak.log \
   2>&1 & 
 
 nohup ./vlasov_poisson1D_test -nx 500 -nv 500 \
-  -plot 1 -cfl 0.8e0 -delta 0.05e0 -problem "TwoSteam"\
-  -omp_threads 50 -Tplot "[0.e0 4.e0, 16.e0, 40.e0, 50.e0]" -r 80 -output 100 \
-  > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/run_strong.log \
+  -plot 1 -cfl 0.4e0 -delta 0.05e0 -problem "TwoStream"\
+  -omp_threads 50 -Tplot "[1.e0, 4.e0, 15.e0, 40.e0]" -r 80 -output 100 \
+  > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/run_two.log \
   2>&1 &
 
 */
@@ -513,7 +525,7 @@ int main(int argc, char** argv)
 
   Ensign::OptionsParser options(argc, argv);
   options.AddOption(&device, "-device", "--device", "Simulation device only by <CPU> now");
-  options.AddOption(&problem, "-problem", "--problem", "Initial condition (ll or ts)");
+  options.AddOption(&problem, "-problem", "--problem", "Initial condition (LandauDamping or TwoStream)");
   options.AddOption(&cfl, "-cfl", "--cfl", "CFL condition numbers");
   options.AddOption(&delta, "-delta", "--delta", "delta for the initial distribution function");
   options.AddOption(&rank, "-r", "--rank", "Simulation rank");
@@ -647,7 +659,7 @@ int main(int argc, char** argv)
   int step_count = 0;
   std::vector<double> E_energy_history;
   std::vector<double> T_history;
-  double E_energy;
+  double E_energy = 0.e0;
   mat X_temp, V_temp, K_temp;
   X_temp.resize({mesh.dxx_mult, mesh.r});
   V_temp.resize({mesh.dvv_mult, mesh.r});
@@ -687,7 +699,7 @@ int main(int argc, char** argv)
       #pragma omp parallel for reduction(+:E_energy)
       #endif
       for(Index i = 0; i < mesh.dxx_mult; i++){
-        E_energy += 0.5*(pow(E(i),2)) * mesh.h_xx[0];
+        E_energy += 0.5e0 * (pow(E(i),2)) * mesh.h_xx[0];
       };
       E_energy_history.push_back(E_energy);
       T_history.push_back(trun);
@@ -696,7 +708,7 @@ int main(int argc, char** argv)
       // setdt based on CFL condition number
       dt = std::min(setdt(mesh, cfl, E), tstop - trun);
 
-      // K_step
+      // K_step, obtain X1, S1
       compute_C(low_rank_solver.V, C1_plus_wind, C1_neg_wind,
                 C2_plus_wind, C2_neg_wind, blas);
       K_step(dt, low_rank_solver.X, E, 
@@ -706,7 +718,7 @@ int main(int argc, char** argv)
       QR(low_rank_solver.X, low_rank_solver.S, ip_xx);
       if(timing > 0) { Ensign::gt::stop("K step"); };
 
-      // S_step
+      // S_step, obtain S2
       if(timing > 0) { Ensign::gt::start("S step"); };
       compute_D(low_rank_solver.X, E, D1_plus_wind, D1_neg_wind, 
                 D2_plus_wind, D2_neg_wind, blas);
@@ -717,7 +729,7 @@ int main(int argc, char** argv)
       // compute_E(K_temp, low_rank_solver.V, E, blas);
       if(timing > 0) { Ensign::gt::stop("S step"); };
 
-      // L_step
+      // L_step, obtain S3, V1
       if(timing > 0) { Ensign::gt::start("L step"); };
       // compute_D(low_rank_solver.X, E, D1_plus_wind, D1_neg_wind, 
       //           D2_plus_wind, D2_neg_wind, blas);
@@ -728,6 +740,8 @@ int main(int argc, char** argv)
             D2_plus_wind, D2_neg_wind);
       QR(low_rank_solver.V, low_rank_solver.S, ip_vv);
       Ensign::Matrix::transpose_inplace(low_rank_solver.S);
+      // std::cout << " V = \n" <<  low_rank_solver.V << std::endl;
+      // getchar();
       if(timing > 0) { Ensign::gt::stop("L step"); };
 
       trun += dt;
@@ -762,6 +776,7 @@ int main(int argc, char** argv)
                               "_cfl" + std::to_string(cfl) +
                               "_delta" + std::to_string(delta) +
                               "_E.dat";
+    filename_E = prefix + filename_E;
     std::ofstream outFile_E;
     outFile_E.open(OutputDir + "/" + filename_E);
     outFile_E << std::scientific  << std::setprecision(16);
