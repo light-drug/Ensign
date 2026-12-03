@@ -534,6 +534,7 @@ struct PS_L_step {
 
   void operator()(double tau, mat& L, const array<mat,3>& D1, const array<mat,3>& D2, Index nsteps_ei=1) {
 
+    // L -> Lhat
     if(fft == nullptr)
       fft = make_unique_ptr<fft3d<2>>(gi.N_vv, L, Lhat);
 
