@@ -413,8 +413,8 @@ private:
   mat tmp, source;
 };
 
-// L_t = L_x * D1^T - (VL) * D2^T, D1 = H(Diag(D1))H^T, M = D1 * H
-// M_t = M_x * Diag(D1) - (VL) * D2^T * H;
+// L_t = L_v * D1^T - (VL) * D2^T, D1 = H(Diag(D1))H^T, M = L * H
+// M_t = M_v * Diag(D1) - (VL) * D2^T * H;
 struct KSL_L_step {
   KSL_L_step(stloc sl, grid_info<1> mesh, const Ensign::Matrix::blas_ops* blas)
     : step(sl, 
