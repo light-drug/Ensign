@@ -61,7 +61,7 @@ struct grid_info {
   mfp<2*d> lim_xx, lim_vv; // x维度和v维度的边界
   mfp<d>   h_xx, h_vv; // x维度和v维度的网格间距
   Index dxx_mult, dvv_mult; // x维度和v维度的网格点总数
-  // Index dxxh_mult, dvvh_mult; 
+  Index dxxh_mult, dvvh_mult; 
 
   grid_info(Index r_, mind<d> N_xx_, mind<d> N_vv_, 
             mfp<2*d> lim_xx_, mfp<2*d> lim_vv_)
@@ -81,8 +81,8 @@ struct grid_info {
       dvv_mult *= N_vv[ii];
     }
   
-    // dxxh_mult = (N_xx[0]/2 + 1) * (dxx_mult/N_xx[0]);
-    // dvvh_mult = (N_vv[0]/2 + 1) * (dvv_mult/N_vv[0]);
+    dxxh_mult = (N_xx[0]/2 + 1);
+    dvvh_mult = (N_vv[0]/2 + 1);
   }
 
   Index lin_idx_x(mind<d> i) const {
@@ -145,9 +145,10 @@ double fourier_wave_number(Index k, Index n, double length) {
 // transform is unnormalized; include 1/n in the derivative multiplier.
 struct spectral_derivative {
   spectral_derivative(Index n_, Index r, double length, stloc sl)
-    : n(n_), length(length), work({n, r}, sl),  plan(nullptr) 
+    : n(n_), length(length), 
+      work({n, r}, sl),  plan(nullptr) 
     {
-      hat.resize({n/2 + 1, r});
+      hat.resize({(n/2 + 1), r});
     }
 
   void operator()(mat& input, mat& output) {
@@ -218,7 +219,9 @@ struct electric_field {
   electric_field(stloc sl, const grid_info<1>& _mesh)
     : mesh(_mesh), int_V({mesh.r}, sl), rho({mesh.dxx_mult}, sl),
       rhohat({mesh.dxx_mult/2 + 1}, sl),
-      plan(nullptr) {}
+      plan(nullptr) {
+        length = mesh.lim_xx[1] - mesh.lim_xx[0];
+      }
   void operator()(const mat& K, const mat& V, vec& E, const Ensign::Matrix::blas_ops& blas) {
     // -phi_xx = 1 - integral(f dv), E = -phi_x.
     Ensign::integrate(V, - mesh.h_vv[0], int_V, blas);
@@ -233,7 +236,7 @@ struct electric_field {
       if (n % 2 == 0 && k == n/2) {
         rhohat(k) = 0.0;
       } else {
-        const double wave = 2.0*M_PI*k/(mesh.lim_xx[1] - mesh.lim_xx[0]);
+        const double wave = 2.0*M_PI*k / length;
         rhohat(k) *= complex<double>(0.0, -1.0/(wave*n));
       }
     }
@@ -246,6 +249,7 @@ private:
   vec int_V, rho;
   cvec rhohat;
   std::unique_ptr<Ensign::fft1d<1>> plan;
+  double length;
 };
 
 // Use the imaginary-argument functions away from zero and Taylor expansions
@@ -270,13 +274,14 @@ struct spectral_etd_step {
       transport_sign(transport_sign), 
       blas(blas),
       work({n, r}, sl),
+      work_temp({n, r}, sl),
       basis({r, r}, sl), 
       eigenvalues({r}, sl), schur(r) 
     {
-      hat.resize({n/2 + 1, r});
-      state_hat.resize({n/2 + 1, r});
-      source_start.resize({n/2 + 1, r});
-      source_end.resize({n/2 + 1, r});
+      hat.resize({(n/2 + 1), r});
+      state_hat.resize({(n/2 + 1), r});
+      source_start.resize({(n/2 + 1), r});
+      source_end.resize({(n/2 + 1), r});
     }
 
   void operator()(double dt, 
@@ -303,16 +308,16 @@ private:
                       const vec& multiplier,
                       const mat& source_coeff, 
                       cmat& source) {
-    blas->matmul_transb(state, source_coeff, work);
-    Ensign::Matrix::ptw_mult_row(work, multiplier, work);
-    plan->forward(work, hat);
+    Ensign::Matrix::ptw_mult_row(state, multiplier, work);
+    blas->matmul_transb(work, source_coeff, work_temp);
+    plan->forward(work_temp, hat);
     blas->matmul(hat, basis, source);
   }
 
   void inverse_transform(mat& state) {
     blas->matmul_transb(state_hat, basis, hat);
     // Keep state_hat intact between stages and execute on the planned buffers.
-    hat *= 1.0 / n;
+    hat *= 1.e0 / double(n);
     plan->backward(hat, work);
     state = work;
   }
@@ -330,7 +335,8 @@ private:
     for (Index j = 0; j < eigenvalues.shape()[0]; ++j)
       for (Index k = 0; k <= n/2; ++k) {
         const complex<double> z = exponent(dt, k, eigenvalues(j));
-        state_hat(k,j) = std::exp(z)*state_hat(k,j) + source_dt*etd_phi1(z)*source_start(k,j);
+        state_hat(k,j) = std::exp(z) * state_hat(k,j) 
+                        + source_dt * etd_phi1(z) * source_start(k,j);
       }
     inverse_transform(state);
   }
@@ -345,7 +351,7 @@ private:
     for (Index j = 0; j < eigenvalues.shape()[0]; ++j)
       for (Index k = 0; k <= n/2; ++k) {
         const complex<double> z = exponent(dt, k, eigenvalues(j));
-        state_hat(k,j) += source_dt*etd_phi2(z)*(source_end(k,j) - source_start(k,j));
+        state_hat(k,j) += source_dt * etd_phi2(z) * (source_end(k,j) - source_start(k,j));
       }
     inverse_transform(state);
   }
@@ -353,7 +359,7 @@ private:
   Index n;
   double length, transport_sign;
   const Ensign::Matrix::blas_ops* blas;
-  mat work;
+  mat work, work_temp;
   cmat hat, state_hat, source_start, source_end, basis;
   vec eigenvalues;
   Ensign::Matrix::diagonalization schur;
