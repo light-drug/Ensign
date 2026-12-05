@@ -41,6 +41,11 @@ endif()
 
 
 if(NOT ${CUDA_ENABLED})
+  add_executable(linear_landau linear_landau.cpp)
+  add_dependencies(linear_landau Ensign)
+  target_compile_definitions(linear_landau PRIVATE __CPU__)
+  target_link_libraries(linear_landau PRIVATE Ensign::Ensign)
+
   # Minimal Vlasov solver example
   add_executable(minimal_dlr_vlasov minimal_dlr_vlasov.cpp)
   add_dependencies(minimal_dlr_vlasov Ensign)

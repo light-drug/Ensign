@@ -274,7 +274,8 @@ struct spectral_etd_step {
       transport_sign(transport_sign), 
       blas(blas),
       work({n, r}, sl),
-      work_temp({n, r}, sl),
+      source_hat({n/2 + 1, r}, sl),
+      source_coeff_complex({r, r}, sl),
       basis({r, r}, sl), 
       eigenvalues({r}, sl), schur(r) 
     {
@@ -293,8 +294,9 @@ struct spectral_etd_step {
       plan = std::make_unique<Ensign::fft1d<2>>(mind<1>{n}, work, hat);
     diagonalize_coeff(transport_coeff, basis, eigenvalues, schur);
 
-    stage1(dt, state, multiplier, source_coeff);
-    stage2(dt, state, multiplier, source_coeff);
+    source_coeff.to_cplx(source_coeff_complex);
+    stage1(dt, state, multiplier);
+    stage2(dt, state, multiplier);
   }
 
 private:
@@ -306,12 +308,11 @@ private:
 
   void compute_source(const mat& state, 
                       const vec& multiplier,
-                      const mat& source_coeff, 
                       cmat& source) {
     Ensign::Matrix::ptw_mult_row(state, multiplier, work);
-    blas->matmul_transb(work, source_coeff, work_temp);
-    plan->forward(work_temp, hat);
-    blas->matmul(hat, basis, source);
+    plan->forward(work, hat);
+    blas->matmul_transb(hat, source_coeff_complex, source_hat);
+    blas->matmul(source_hat, basis, source);
   }
 
   void inverse_transform(mat& state) {
@@ -324,12 +325,11 @@ private:
 
   void stage1(double dt, 
               mat& state, 
-              const vec& multiplier, 
-              const mat& source_coeff) {
+              const vec& multiplier) {
     work = state;
     plan->forward(work, hat);
     blas->matmul(hat, basis, state_hat);
-    compute_source(state, multiplier, source_coeff, source_start);
+    compute_source(state, multiplier, source_start);
 
     const double source_dt = -transport_sign * dt;
     for (Index j = 0; j < eigenvalues.shape()[0]; ++j)
@@ -343,9 +343,8 @@ private:
 
   void stage2(double dt, 
               mat& state, 
-              const vec& multiplier, 
-              const mat& source_coeff) {
-    compute_source(state, multiplier, source_coeff, source_end);
+              const vec& multiplier) {
+    compute_source(state, multiplier, source_end);
 
     const double source_dt = -transport_sign * dt;
     for (Index j = 0; j < eigenvalues.shape()[0]; ++j)
@@ -359,8 +358,8 @@ private:
   Index n;
   double length, transport_sign;
   const Ensign::Matrix::blas_ops* blas;
-  mat work, work_temp;
-  cmat hat, state_hat, source_start, source_end, basis;
+  mat work;
+  cmat hat, state_hat, source_start, source_end, source_hat, source_coeff_complex, basis;
   vec eigenvalues;
   Ensign::Matrix::diagonalization schur;
   std::unique_ptr<Ensign::fft1d<2>> plan;

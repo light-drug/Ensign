@@ -6,6 +6,11 @@
 #include <generic/timer.hpp>
 #include <generic/fft.hpp>
 
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <stdexcept>
+
 using namespace Ensign;
 using namespace Ensign::Matrix;
 
@@ -2555,6 +2560,23 @@ lr2<double> integration_second_order(Index Nx,Index Nv, int r,double tstar, Inde
   return lr_sol;
 }
 
+static void write_distribution(const std::filesystem::path& path,
+                               const multi_array<double,2>& f,
+                               double ax, double hx, double av, double hv) {
+  std::ofstream out(path);
+  out << std::scientific << std::setprecision(16);
+  for (Index j = 0; j < f.shape()[1]; ++j) {
+    const double v = av + j * hv;
+    for (Index i = 0; i < f.shape()[0]; ++i) {
+      out << ax + i * hx << ' ' << v << ' ' << f(i,j) << '\n';
+    }
+  }
+  out.close();
+  if (!out) {
+    throw std::runtime_error("Could not write distribution to " + path.string());
+  }
+}
+
 int main(){
 
   #ifdef __OPENMP__
@@ -2568,14 +2590,14 @@ int main(){
   }
   #endif
 
-  Index Nx = 32; // NEEDS TO BE EVEN FOR FOURIER
-  Index Nv = 32; // NEEDS TO BE EVEN FOR FOURIER
+  Index Nx = 100; // NEEDS TO BE EVEN FOR FOURIER
+  Index Nv = 100; // NEEDS TO BE EVEN FOR FOURIER
 
   int r = 10; // rank desired
 
-  double tstar = 10.0; // final time
+  double tstar = 40.0; // final times
 
-  Index nsteps_ref = 10000;
+  Index nsteps_ref = 40000;
 
   vector<Index> nspan = {1800,2200,2600,3000,3400};
 
@@ -2597,13 +2619,13 @@ int main(){
   // Two stream instability
 
   double ax = 0;
-  double bx = 10.0*M_PI;
+  double bx = 4.0*M_PI;
 
-  double av = -9.0;
-  double bv = 9.0;
+  double av = -6.0;
+  double bv = 6.0;
 
-  double alpha = 0.001;
-  double kappa = 1.0/5.0;
+  double alpha = 0.05e0;
+  double kappa = 0.5e0;
   double v0 = 2.4;
 
   bool ee_flag = false;
@@ -2631,8 +2653,10 @@ int main(){
   #pragma omp parallel for
   #endif
   for(Index i = 0; i < Nv; i++){
+    const double v = av + i * hv;
     //vv(i) = (1.0/sqrt(2*M_PI)) *exp(-pow((av + i*hv),2)/2.0);
-    vv(i) = (1.0/sqrt(8*M_PI)) * (exp(-pow((av + i*hv - v0),2)/2.0)+exp(-pow((av + i*hv +v0),2)/2.0));
+    // vv(i) = (1.0/sqrt(8*M_PI)) * (exp(-pow((av + i*hv - v0),2)/2.0)+exp(-pow((av + i*hv +v0),2)/2.0));
+    vv(i) = v * v * std::exp(-0.5 * v * v) / std::sqrt(2.0 * M_PI);
   }
   V.push_back(vv.begin());
 
@@ -2659,11 +2683,11 @@ int main(){
   // Computation of reference solution
   lr2<double> lr_sol_fin(r,{Nx,Nv});
 
-  //cout << "First order" << endl;
-  //lr_sol_fin = integration_first_order(Nx,Nv,r,tstar,nsteps_ref,nsteps_ee,nsteps_rk4,ax,bx,av,bv,alpha,kappa,ee_flag,lr_sol0, plans_e, plans_x, plans_v);
+  cout << "First order" << endl;
+  lr_sol_fin = integration_first_order(Nx,Nv,r,tstar,nsteps_ref,nsteps_ee,nsteps_rk4,ax,bx,av,bv,alpha,kappa,ee_flag,lr_sol0, plans_e, plans_x, plans_v, blas);
 
-  cout << "Second order" << endl;
-  lr_sol_fin = integration_second_order(Nx,Nv,r,tstar,nsteps_ref,nsteps_ee,nsteps_rk4,ax,bx,av,bv,alpha,kappa,lr_sol0, plans_e, plans_x, plans_v, blas);
+  // cout << "Second order" << endl;
+  // lr_sol_fin = integration_second_order(Nx,Nv,r,tstar,nsteps_ref,nsteps_ee,nsteps_rk4,ax,bx,av,bv,alpha,kappa,lr_sol0, plans_e, plans_x, plans_v, blas);
 
   //exit(1);
 
@@ -2675,6 +2699,9 @@ int main(){
 
   blas.matmul(lr_sol_fin.X,lr_sol_fin.S,tmpsol);
   blas.matmul_transb(tmpsol,lr_sol_fin.V,refsol);
+  const std::filesystem::path output_dir = "result/linear_landau";
+  std::filesystem::create_directories(output_dir);
+  write_distribution(output_dir / "f_final.dat", refsol, ax, hx, av, hv);
 
   ofstream error_order1_1d;
   error_order1_1d.open("error_order1_1d.txt");
