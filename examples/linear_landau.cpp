@@ -2560,7 +2560,7 @@ lr2<double> integration_second_order(Index Nx,Index Nv, int r,double tstar, Inde
   return lr_sol;
 }
 
-static void write_distribution(const std::filesystem::path& path,
+static void write_distribution(const std::string& path,
                                const multi_array<double,2>& f,
                                double ax, double hx, double av, double hv) {
   std::ofstream out(path);
@@ -2573,7 +2573,7 @@ static void write_distribution(const std::filesystem::path& path,
   }
   out.close();
   if (!out) {
-    throw std::runtime_error("Could not write distribution to " + path.string());
+    throw std::runtime_error("Could not write distribution to " + path);
   }
 }
 
@@ -2590,14 +2590,14 @@ int main(){
   }
   #endif
 
-  Index Nx = 100; // NEEDS TO BE EVEN FOR FOURIER
-  Index Nv = 100; // NEEDS TO BE EVEN FOR FOURIER
+  Index Nx = 500; // NEEDS TO BE EVEN FOR FOURIER
+  Index Nv = 500; // NEEDS TO BE EVEN FOR FOURIER
 
-  int r = 10; // rank desired
+  int r = 20; // rank desired
 
-  double tstar = 40.0; // final times
+  double tstar = 15.0; // final times
 
-  Index nsteps_ref = 40000;
+  Index nsteps_ref = tstar / 0.001e0;
 
   vector<Index> nspan = {1800,2200,2600,3000,3400};
 
@@ -2627,6 +2627,18 @@ int main(){
   double alpha = 0.05e0;
   double kappa = 0.5e0;
   double v0 = 2.4;
+
+  // Two stream in initial Ensign
+
+  // double ax = 0;
+  // double bx = 10.0*M_PI;
+
+  // double av = -9.0;
+  // double bv = 9.0;
+
+  // double alpha = 0.001;
+  // double kappa = 1.0/5.0;
+  // double v0 = 2.4;
 
   bool ee_flag = false;
 
@@ -2682,12 +2694,15 @@ int main(){
 
   // Computation of reference solution
   lr2<double> lr_sol_fin(r,{Nx,Nv});
+  int order = 1;
 
   cout << "First order" << endl;
   lr_sol_fin = integration_first_order(Nx,Nv,r,tstar,nsteps_ref,nsteps_ee,nsteps_rk4,ax,bx,av,bv,alpha,kappa,ee_flag,lr_sol0, plans_e, plans_x, plans_v, blas);
+  order = 1;
 
   // cout << "Second order" << endl;
   // lr_sol_fin = integration_second_order(Nx,Nv,r,tstar,nsteps_ref,nsteps_ee,nsteps_rk4,ax,bx,av,bv,alpha,kappa,lr_sol0, plans_e, plans_x, plans_v, blas);
+  // order = 2;
 
   //exit(1);
 
@@ -2699,10 +2714,20 @@ int main(){
 
   blas.matmul(lr_sol_fin.X,lr_sol_fin.S,tmpsol);
   blas.matmul_transb(tmpsol,lr_sol_fin.V,refsol);
-  const std::filesystem::path output_dir = "result/linear_landau";
+  std::string output_dir = "result/linear_landau";
   std::filesystem::create_directories(output_dir);
-  write_distribution(output_dir / "f_final.dat", refsol, ax, hx, av, hv);
+  std::string filename_f = "bc" + std::to_string(bx) +
+                          "_X" + std::to_string(Nx) +
+                          "_V" + std::to_string(Nv) +
+                          "_r" + std::to_string(r) +
+                          "_o" + std::to_string(order) +
+                          "_steps" + std::to_string(nsteps_ref) +
+                          "_delta" + std::to_string(alpha) +
+                          "_T" + std::to_string(tstar) +
+                          "_f.dat";
+  write_distribution(output_dir + "/" + filename_f, refsol, ax, hx, av, hv);
 
+  /*
   ofstream error_order1_1d;
   error_order1_1d.open("error_order1_1d.txt");
   error_order1_1d.precision(16);
@@ -2761,11 +2786,12 @@ int main(){
 
   error_order1_1d.close();
   error_order2_1d.close();
+  
 
   destroy_plans(plans_e);
   destroy_plans(plans_x);
   destroy_plans(plans_v);
-
+  */
 
   return 0;
 }

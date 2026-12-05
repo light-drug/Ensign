@@ -444,21 +444,21 @@ private:
 
 /*
 nohup ./vlasov_poisson1D_spetral_test -nx 500 -nv 500 \
-  -plot 1 -deltat 0.01e0 -delta 0.5e0 \
+  -plot 1 -deltat 0.0001e0 -delta 0.5e0 \
   -omp_threads 50 -Tplot "[0.e0, 4.e0, 16.e0, 40.e0, 50.e0]" -r 80 -output 100 \
-  > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/run_strong.log \
+  > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/vlasov_poisson1D_spetral_test/run_strong.log \
   2>&1 &
 
  nohup ./vlasov_poisson1D_spetral_test -nx 500 -nv 500 \
-  -plot 1 -deltat 0.01e0 -delta 0.01e0 \
+  -plot 1 -deltat 0.0001e0 -delta 0.01e0 \
   -omp_threads 50 -Tplot "[0.e0, 4.e0, 16.e0, 40.e0, 50.e0]" -r 80 -output 100 \
-  > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/run_weak.log \
+  > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/vlasov_poisson1D_spetral_test/run_weak.log \
   2>&1 & 
 
 nohup ./vlasov_poisson1D_spetral_test -nx 500 -nv 500 \
-  -plot 1 -deltat 0.01e0 -delta 0.05e0 -problem "TwoStream"\
-  -omp_threads 50 -Tplot "[1.e0, 4.e0, 15.e0, 40.e0]" -r 80 -output 100 \
-  > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/run_two.log \
+  -plot 1 -deltat 0.0001e0 -delta 0.05e0 -problem "TwoStream"\
+  -omp_threads 50 -Tplot "[1.e0, 4.e0, 15.e0, 25.e0, 30.e0, 40.e0]" -r 80 -output 100 \
+  > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/vlasov_poisson1D_spetral_test/run_two.log \
   2>&1 &
 */
 
@@ -631,14 +631,15 @@ int main(int argc, char** argv)
     std::ofstream outFile_f;
     if (plot > 0)
     {
-      std::string filename_f = "X" + std::to_string(mesh.dxx_mult) +
-                                "_V" + std::to_string(mesh.dvv_mult) +
-                                "_r" + std::to_string(mesh.r) +
-                                "_o" + std::to_string(1) +
-                                "_dt" + std::to_string(deltat) +
-                                "_delta" + std::to_string(delta) +
-                                "_T" + std::to_string(tstop) +
-                                "_f.dat";
+      std::string filename_f = "bc" + std::to_string(mesh.lim_xx[1]) +
+                              "_X" + std::to_string(mesh.dxx_mult) +
+                              "_V" + std::to_string(mesh.dvv_mult) +
+                              "_r" + std::to_string(mesh.r) +
+                              "_o" + std::to_string(1) +
+                              "_dt" + std::to_string(deltat) +
+                              "_delta" + std::to_string(delta) +
+                              "_T" + std::to_string(tstop) +
+                              "_f.dat";
       filename_f = prefix + filename_f;
       outFile_f.open(OutputDir + "/" + filename_f);
       outFile_f << std::scientific  << std::setprecision(16);
