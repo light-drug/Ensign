@@ -14,6 +14,8 @@
 #include <cmath>
 #include <filesystem>
 #include <iomanip>
+#include <limits>
+#include <sstream>
 #include <string>
 #include <stdexcept>
 
@@ -445,19 +447,19 @@ private:
 /*
 nohup ./vlasov_poisson1D_spetral_test -nx 500 -nv 500 \
   -plot 1 -deltat 0.0001e0 -delta 0.5e0 \
-  -omp_threads 50 -Tplot "[0.e0, 4.e0, 16.e0, 40.e0, 50.e0]" -r 80 -output 100 \
+  -omp_threads 50 -Tstop 50 -snapshots 4 -r 80 -output 100 \
   > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/vlasov_poisson1D_spetral_test/run_strong.log \
   2>&1 &
 
  nohup ./vlasov_poisson1D_spetral_test -nx 500 -nv 500 \
   -plot 1 -deltat 0.0001e0 -delta 0.01e0 \
-  -omp_threads 50 -Tplot "[0.e0, 4.e0, 16.e0, 40.e0, 50.e0]" -r 80 -output 100 \
+  -omp_threads 50 -Tstop 50 -snapshots 4 -r 80 -output 100 \
   > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/vlasov_poisson1D_spetral_test/run_weak.log \
   2>&1 & 
 
 nohup ./vlasov_poisson1D_spetral_test -nx 500 -nv 500 \
   -plot 1 -deltat 0.0001e0 -delta 0.05e0 -problem "TwoStream"\
-  -omp_threads 50 -Tplot "[1.e0, 4.e0, 15.e0, 25.e0, 30.e0, 40.e0]" -r 80 -output 100 \
+  -omp_threads 50 -Tstop 40 -snapshots 5 -r 80 -output 100 \
   > /export/home/panliang/Ensign_PL/Ensign/build/my-examples/result/vlasov_poisson1D_spetral_test/run_two.log \
   2>&1 &
 */
@@ -480,12 +482,11 @@ int main(int argc, char** argv)
   int nx = 100;
   int nv = 100;
   int omp_threads = 5;
-  int snapshots = 0;
+  double Tstop = 0.0;
+  int snapshots = 1;
   int plot = 0;
   int output_gap = 10;
   int timing = 1;
-
-  vec Tplot;
 
   Ensign::OptionsParser options(argc, argv);
   options.AddOption(&device, "-device", "--device", "Simulation device only by <CPU> now");
@@ -497,9 +498,9 @@ int main(int argc, char** argv)
   options.AddOption(&nv, "-nv", "--nv", "Grid point counts in velocity as a quoted list");
   options.AddOption(&omp_threads, "-omp_threads", "--omp_threads",
                     "OpenMP threads (-1 uses half the available processors)");
-  options.AddOption(&snapshots, "-snapshots", "--snapshots", "Number of snapshots to write");
-  options.AddOption(&plot, "-plot", "--plot", "whether to plot (>0 means plot while Tplot)");
-  options.AddOption(&Tplot, "-Tplot", "--Tplot", "The plot time while simulating");
+  options.AddOption(&Tstop, "-Tstop", "--Tstop", "Final simulation time");
+  options.AddOption(&snapshots, "-snapshots", "--snapshots", "Number of equal subintervals in [0, Tstop]");
+  options.AddOption(&plot, "-plot", "--plot", "Write snapshots at the scheduled times when positive");
   options.AddOption(&output_gap, "-output", "--outputgap", "Output interval in time steps.");
   options.AddOption(&timing, "-timing", "--timing", "Whether timing during each step.");
   options.ParseCheck();
@@ -507,12 +508,22 @@ int main(int argc, char** argv)
     std::cerr << "Require CPU, nx/nv >= 2, 1 <= rank <= min(nx,nv), and finite deltat > 0." << std::endl;
     return 1;
   }
-  for (Index i = 0; i < Tplot.shape()[0]; ++i) {
-    if (!std::isfinite(Tplot(i)) || Tplot(i) < 0.0 || (i > 0 && Tplot(i) < Tplot(i-1))) {
-      std::cerr << "Tplot must contain finite, nonnegative, nondecreasing times." << std::endl;
+  if (!std::isfinite(Tstop) || Tstop < 0.0 || snapshots < 1) {
+    std::cerr << "Require finite Tstop >= 0 and snapshots >= 1." << std::endl;
+    return 1;
+  }
+
+  const Index last_snapshot = Tstop == 0.0 ? 0 : snapshots;
+  vec Tplot({last_snapshot + 1});
+  Tplot(0) = 0.0;
+  for (Index i = 1; i <= last_snapshot; ++i) {
+    Tplot(i) = Tstop * (static_cast<double>(i) / snapshots);
+    if (Tplot(i) <= Tplot(i - 1)) {
+      std::cerr << "Tstop and snapshots produce duplicate output times at double precision." << std::endl;
       return 1;
     }
   }
+  const bool use_precise_snapshot_time = Tstop > 0.0 && Tstop / snapshots < 1.e-6;
 
 
   #ifdef __OPENMP__
@@ -628,22 +639,6 @@ int main(int argc, char** argv)
   for (Index idx = 0; idx < Tplot.shape()[0]; ++idx)
   {
     const double tstop = Tplot(idx);
-    std::ofstream outFile_f;
-    if (plot > 0)
-    {
-      std::string filename_f = "bc" + std::to_string(mesh.lim_xx[1]) +
-                              "_X" + std::to_string(mesh.dxx_mult) +
-                              "_V" + std::to_string(mesh.dvv_mult) +
-                              "_r" + std::to_string(mesh.r) +
-                              "_o" + std::to_string(1) +
-                              "_dt" + std::to_string(deltat) +
-                              "_delta" + std::to_string(delta) +
-                              "_T" + std::to_string(tstop) +
-                              "_f.dat";
-      filename_f = prefix + filename_f;
-      outFile_f.open(OutputDir + "/" + filename_f);
-      outFile_f << std::scientific  << std::setprecision(16);
-    }
     const double interval_start = trun;
     // Allow one rounding unit at the output time to avoid an extra tiny step.
     const double last_step_threshold = std::nextafter(tstop, interval_start);
@@ -703,13 +698,44 @@ int main(int argc, char** argv)
     if (plot > 0)
     {
       if(timing > 0) { Ensign::gt::start("Write f"); };
+      std::string snapshot_time = std::to_string(tstop);
+      if (use_precise_snapshot_time) {
+        std::ostringstream time_stream;
+        time_stream << std::scientific
+                    << std::setprecision(std::numeric_limits<double>::max_digits10 - 1)
+                    << tstop;
+        snapshot_time = time_stream.str();
+      }
+      const std::string filename_f =
+          prefix + "bc" + std::to_string(mesh.lim_xx[1]) +
+          "_X" + std::to_string(mesh.dxx_mult) +
+          "_V" + std::to_string(mesh.dvv_mult) +
+          "_r" + std::to_string(mesh.r) +
+          "_o" + std::to_string(1) +
+          "_dt" + std::to_string(deltat) +
+          "_delta" + std::to_string(delta) +
+          "_T" + snapshot_time + "_f.nc";
+
       const mat f_full = low_rank_solver.full(blas);
-      for (Index j = 0; j < mesh.dvv_mult; ++j)
-        for (Index i = 0; i < mesh.dxx_mult; ++i)
-          outFile_f << mesh.x(0, i) << " " 
-                    << mesh.v(0, j) << " "
-                    << f_full(i, j) << "\n";
-      outFile_f.close();
+      vec x({nx}), v({nv});
+      for (Index i = 0; i < nx; ++i) {
+        x(i) = mesh.x(0, i);
+      }
+      for (Index j = 0; j < nv; ++j) {
+        v(j) = mesh.v(0, j);
+      }
+
+      {
+        Ensign::nc_writer ncw(OutputDir + "/" + filename_f, {nx, nv}, {"x", "v"});
+        ncw.add_var("x", {"x"});
+        ncw.add_var("v", {"v"});
+        // f_full is column-major, so x is the fastest axis in the file.
+        ncw.add_var("f", {"v", "x"});
+        ncw.start_write_mode();
+        ncw.write("x", x.data());
+        ncw.write("v", v.data());
+        ncw.write("f", f_full.data());
+      }
       if(timing > 0) { Ensign::gt::stop("Write f"); };
     }
   }
