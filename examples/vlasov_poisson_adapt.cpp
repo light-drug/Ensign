@@ -1,5 +1,6 @@
 #include <lr/lr.hpp>
 #include <generic/matrix.hpp>
+#include <mesh/mesh.hpp>
 #include <generic/storage.hpp>
 #include <lr/coefficients.hpp>
 #include <generic/kernels.hpp>
@@ -32,79 +33,6 @@ Index freq(Index k, Index n) {
     return k-n;
 }
 
-template<size_t d>
-struct grid_info_reserve {
-  Index r;
-  Index rmax;
-  mind<d>  N_xx, N_vv;
-  mfp<2*d> lim_xx, lim_vv;
-  mfp<d>   h_xx, h_vv;
-  Index dxx_mult, dvv_mult, dxxh_mult, dvvh_mult;
-
-  grid_info_reserve(Index _rmax, Index _r, mind<d> _N_xx, mind<d> _N_vv):
-   r(_r), rmax(_rmax), N_xx(_N_xx), N_vv(_N_vv) {
-    dxx_mult  = N_xx[0]*N_xx[1]*N_xx[2];
-    dvv_mult  = N_vv[0]*N_vv[1]*N_vv[2];
-    dxxh_mult = N_xx[2]*N_xx[1]*(N_xx[0]/2 + 1);
-    dvvh_mult = N_vv[2]*N_vv[1]*(N_vv[0]/2 + 1);
-   }
-
-   void operator()(mfp<2*d> _lim_xx, mfp<2*d> _lim_vv) {
-     lim_xx = _lim_xx;
-     lim_vv = _lim_vv;
-     // compute h_xx and h_vv
-     for(int ii = 0; ii < 3; ii++){
-       Index jj = 2*ii;
-       h_xx[ii] = (lim_xx[jj+1]-lim_xx[jj])/ N_xx[ii];
-       h_vv[ii] = (lim_vv[jj+1]-lim_vv[jj])/ N_vv[ii];
-     }
-   }
-
-  Index lin_idx_x(mind<d> i) const {
-    Index idx=0, stride=1;
-    for(size_t k=0;k<d;k++) {
-      idx += stride*i[k];
-      stride *= N_xx[k];
-    }
-    return idx;
-  }
-  
-  Index lin_idx_v(mind<d> i) const {
-    Index idx=0, stride=1;
-    for(size_t k=0;k<d;k++) {
-      idx += stride*i[k];
-      stride *= N_vv[k];
-    }
-    return idx;
-  }
-
-  double x(size_t k, Index i) const {
-    return lim_xx[2*k] + i*h_xx[k];
-  }
-
-  mfp<d> x(mind<d> i) const {
-    mfp<d> out;
-    for(size_t k=0;k<d;k++)
-      out[k] = x(k, i[k]);
-    return out;
-  }
-
-  double v(size_t k, Index i) const {
-    return lim_vv[2*k] + i*h_vv[k];
-  }
-
-  mfp<d> v(mind<d> i) const {
-    mfp<d> out;
-    for(size_t k=0;k<d;k++)
-      out[k] = v(k, i[k]);
-    return out;
-  }
-
-  void update_rank(Index _r) {
-    r = _r;
-  }
-};
-
 array<mat,4> create_rk4_array(mind<2> dim, stloc sl) {
   return {mat(dim,sl), mat(dim,sl), mat(dim,sl), mat(dim,sl)};
 }
@@ -136,23 +64,6 @@ array<vec,3> create_vec_array(Index dim, stloc sl) {
 array<cvec,3> create_cvec_array(Index dim, stloc sl) {
   return {cvec({dim}, sl), cvec({dim}, sl), cvec({dim}, sl)};
 }
-
-// Note that using a std::function object has a non-negligible performance overhead
-template<class func>
-void componentwise_vec_omp(const mind<3>& N, func F) {
-  #ifdef __OPENMP__
-  #pragma omp parallel for
-  #endif
-  for(Index k = 0; k < N[2]; k++){
-    for(Index j = 0; j < N[1]; j++){
-      for(Index i = 0; i < N[0]; i++){
-        Index idx = i+j*N[0] + k*(N[0]*N[1]);
-        F(idx, {i,j,k});
-      }
-    }
-  }
-}
-
 
 template<class func>
 void componentwise_vec_fourier_omp(const mind<3>& N, func F) {
@@ -188,16 +99,16 @@ void componentwise_mat_fourier_omp(Index r, const mind<3>& N,  func F) {
 
 struct coeff_C {
 
-  coeff_C(stloc sl, grid_info_reserve<3> _gi) : gi(_gi), tmpVhat(sl) {
+  coeff_C(stloc sl, mesh<3> _gi) : gi(_gi), tmpVhat(sl) {
 
-    tmpVhat.reserve({gi.dvvh_mult,gi.rmax},{gi.dvvh_mult,gi.r});
+    tmpVhat.reserve({gi.dvvh_mult,gi.r_max},{gi.dvvh_mult,gi.r});
 
     we       = create_vec_array(gi.dvv_mult, sl);
     dVhat = initialize_cmat_array(sl);
     dV = initialize_mat_array(sl);
     for(int i = 0; i < 3; i++){
-      dVhat[i].reserve({gi.dvvh_mult,gi.rmax},{gi.dvvh_mult,gi.r});
-      dV[i].reserve({gi.dvv_mult,gi.rmax},{gi.dvv_mult,gi.r});
+      dVhat[i].reserve({gi.dvvh_mult,gi.r_max},{gi.dvvh_mult,gi.r});
+      dV[i].reserve({gi.dvv_mult,gi.r_max},{gi.dvv_mult,gi.r});
     }
     h_lambda_n = create_cvec_array(gi.dvvh_mult, stloc::host);
 
@@ -291,7 +202,7 @@ struct coeff_C {
   }
 
 private:
-  grid_info_reserve<3> gi;
+  mesh<3> gi;
   array<vec,3> we;
   std::unique_ptr<fft3d<2>> fft;
   cmat tmpVhat;
@@ -303,15 +214,15 @@ private:
 
 struct coeff_D {
 
-  coeff_D(stloc sl, grid_info_reserve<3> _gi) : gi(_gi), tmpXhat(sl) {
+  coeff_D(stloc sl, mesh<3> _gi) : gi(_gi), tmpXhat(sl) {
 
-    tmpXhat.reserve({gi.dxxh_mult,gi.rmax},{gi.dxxh_mult,gi.r});
+    tmpXhat.reserve({gi.dxxh_mult,gi.r_max},{gi.dxxh_mult,gi.r});
 
     dXhat = initialize_cmat_array(sl);
     dX = initialize_mat_array(sl);
     for(int i = 0; i < 3; i++){
-      dXhat[i].reserve({gi.dxxh_mult,gi.rmax},{gi.dxxh_mult,gi.r});
-      dX[i].reserve({gi.dxx_mult,gi.rmax},{gi.dxx_mult,gi.r});
+      dXhat[i].reserve({gi.dxxh_mult,gi.r_max},{gi.dxxh_mult,gi.r});
+      dX[i].reserve({gi.dxx_mult,gi.r_max},{gi.dxx_mult,gi.r});
     }
 
     we = create_vec_array(gi.dxx_mult, sl);
@@ -392,7 +303,7 @@ struct coeff_D {
   }
 
 private:
-  grid_info_reserve<3> gi;
+  mesh<3> gi;
   array<vec,3> we;
   std::unique_ptr<fft3d<2>> fft;
   cmat tmpXhat;
@@ -404,7 +315,7 @@ private:
 
 struct electric_field {
 
-  electric_field(stloc sl, grid_info_reserve<3> _gi)
+  electric_field(stloc sl, mesh<3> _gi)
     : gi(_gi), int_V(sl), ef(sl), efhat(sl) {
 
     ef.resize({gi.dxx_mult});
@@ -475,7 +386,7 @@ struct electric_field {
   }
 
 private:
-  grid_info_reserve<3> gi;
+  mesh<3> gi;
   std::unique_ptr<fft3d<1>> fft;
   vec int_V, ef;
   cvec efhat;
@@ -484,7 +395,7 @@ private:
 };
 
 
-void save_lr(string fn, const lr2<double>& lr_sol, const grid_info_reserve<3>& gi) {
+void save_lr(string fn, const lr2<double>& lr_sol, const mesh<3>& gi) {
     nc_writer ncw(fn, {gi.N_xx[0], gi.N_xx[1], gi.N_xx[2], gi.N_vv[0], gi.N_vv[1], gi.N_vv[2], gi.r}, {"x", "y", "z", "v", "w", "u", "r"});
     ncw.add_var("r", {"r"});
     ncw.add_var("x", {"x"});
@@ -724,23 +635,23 @@ struct Switch_K_LS {
 
 struct PS_K_step_adapt : Switch_K_LS {
 
-  PS_K_step_adapt(stloc _sl, grid_info_reserve<3> _gi, const blas_ops* _blas, int _fact)
+  PS_K_step_adapt(stloc _sl, mesh<3> _gi, const blas_ops* _blas, int _fact)
     : sl(_sl), gi(_gi), blas(_blas), fft(nullptr), Uhat(_sl), tmpX(_sl), tmpX2(_sl), fact(_fact){
 
-      Uhat.reserve({gi.dxxh_mult,gi.rmax/fact},{gi.dxxh_mult,gi.r});
+      Uhat.reserve({gi.dxxh_mult,gi.r_max/fact},{gi.dxxh_mult,gi.r});
     
       UUhat = initialize_cmat_array(sl);
       UU = initialize_mat_array(sl);
       KK = initialize_rk4_array(sl);
       for(int i = 0; i < 3; i++){
-        UUhat[i].reserve({gi.dxxh_mult,gi.rmax/fact},{gi.dxxh_mult,gi.r});
-        UU[i].reserve({gi.dxx_mult,gi.rmax/fact},{gi.dxx_mult,gi.r});
-        KK[i].reserve({gi.dxx_mult,gi.rmax/fact},{gi.dxx_mult,gi.r});
+        UUhat[i].reserve({gi.dxxh_mult,gi.r_max/fact},{gi.dxxh_mult,gi.r});
+        UU[i].reserve({gi.dxx_mult,gi.r_max/fact},{gi.dxx_mult,gi.r});
+        KK[i].reserve({gi.dxx_mult,gi.r_max/fact},{gi.dxx_mult,gi.r});
       }
-      KK[3].reserve({gi.dxx_mult,gi.rmax/fact},{gi.dxx_mult,gi.r});
+      KK[3].reserve({gi.dxx_mult,gi.r_max/fact},{gi.dxx_mult,gi.r});
 
-      tmpX.reserve({gi.dxx_mult,gi.rmax/fact},{gi.dxx_mult,gi.r});
-      tmpX2.reserve({gi.dxx_mult,gi.rmax/fact},{gi.dxx_mult,gi.r});
+      tmpX.reserve({gi.dxx_mult,gi.r_max/fact},{gi.dxx_mult,gi.r});
+      tmpX2.reserve({gi.dxx_mult,gi.r_max/fact},{gi.dxx_mult,gi.r});
     
       #ifdef __CUDA__
       if(sl == stloc::device) {
@@ -840,7 +751,7 @@ struct PS_K_step_adapt : Switch_K_LS {
 
 private:
   stloc sl;
-  grid_info_reserve<3> gi;
+  mesh<3> gi;
   const blas_ops* blas;
 
   std::unique_ptr<fft3d<2>> fft;
@@ -855,16 +766,16 @@ private:
 
 struct PS_K_step_adapt_LS : Switch_K_LS{
 
-  PS_K_step_adapt_LS(stloc _sl, grid_info_reserve<3> _gi, const blas_ops* _blas, int _fact)
+  PS_K_step_adapt_LS(stloc _sl, mesh<3> _gi, const blas_ops* _blas, int _fact)
     : sl(_sl), gi(_gi), blas(_blas), fft(nullptr), Uhat(_sl), UUhat(_sl), KK(_sl), tmpX(_sl), tmpX2(_sl), UU(_sl), ACC(_sl), fact(_fact){
 
-      Uhat.reserve({gi.dxxh_mult,gi.rmax/fact},{gi.dxxh_mult,gi.r});
-      UUhat.reserve({gi.dxxh_mult,gi.rmax/fact},{gi.dxxh_mult,gi.r});
-      KK.reserve({gi.dxx_mult,gi.rmax/fact},{gi.dxx_mult,gi.r});
-      tmpX.reserve({gi.dxx_mult,gi.rmax/fact},{gi.dxx_mult,gi.r});
-      tmpX2.reserve({gi.dxx_mult,gi.rmax/fact},{gi.dxx_mult,gi.r});
-      UU.reserve({gi.dxx_mult,gi.rmax/fact},{gi.dxx_mult,gi.r});
-      ACC.reserve({gi.dxx_mult,gi.rmax/fact},{gi.dxx_mult,gi.r});
+      Uhat.reserve({gi.dxxh_mult,gi.r_max/fact},{gi.dxxh_mult,gi.r});
+      UUhat.reserve({gi.dxxh_mult,gi.r_max/fact},{gi.dxxh_mult,gi.r});
+      KK.reserve({gi.dxx_mult,gi.r_max/fact},{gi.dxx_mult,gi.r});
+      tmpX.reserve({gi.dxx_mult,gi.r_max/fact},{gi.dxx_mult,gi.r});
+      tmpX2.reserve({gi.dxx_mult,gi.r_max/fact},{gi.dxx_mult,gi.r});
+      UU.reserve({gi.dxx_mult,gi.r_max/fact},{gi.dxx_mult,gi.r});
+      ACC.reserve({gi.dxx_mult,gi.r_max/fact},{gi.dxx_mult,gi.r});
     }
 
   void rk4_K_rhs(mat& U, array<vec,3>& ef, const array<mat,3>& C1, const array<mat,3>& C2, mat& out) override {
@@ -952,7 +863,7 @@ struct PS_K_step_adapt_LS : Switch_K_LS{
 
 private:
   stloc sl;
-  grid_info_reserve<3> gi;
+  mesh<3> gi;
   const blas_ops* blas;
 
   std::unique_ptr<fft3d<2>> fft;
@@ -964,7 +875,7 @@ private:
 
 struct PS_S_step_adapt {
 
-  PS_S_step_adapt(stloc _sl, grid_info_reserve<3> _gi, const blas_ops* _blas)
+  PS_S_step_adapt(stloc _sl, mesh<3> _gi, const blas_ops* _blas)
     : sl(_sl), gi(_gi), blas(_blas), tmpSS(_sl), tmpS(_sl), tmpS2(_sl) {
 
       tmpSS.resize({gi.r,gi.r});
@@ -1026,7 +937,7 @@ struct PS_S_step_adapt {
 
 private:
   stloc sl;
-  grid_info_reserve<3> gi;
+  mesh<3> gi;
   const blas_ops* blas;
 
   mat tmpSS, tmpS, tmpS2;
@@ -1044,23 +955,23 @@ struct Switch_L_LS {
 
 struct PS_L_step_adapt : Switch_L_LS {
 
-  PS_L_step_adapt(stloc _sl, grid_info_reserve<3> _gi, const blas_ops* _blas, int _fact)
+  PS_L_step_adapt(stloc _sl, mesh<3> _gi, const blas_ops* _blas, int _fact)
     : sl(_sl), gi(_gi), blas(_blas), fft(nullptr), Vhat(_sl), tmpV(_sl), tmpV2(_sl), fact(_fact) {
 
-      Vhat.reserve({gi.dvvh_mult,gi.rmax/fact},{gi.dvvh_mult,gi.r});
+      Vhat.reserve({gi.dvvh_mult,gi.r_max/fact},{gi.dvvh_mult,gi.r});
       VVhat = initialize_cmat_array(sl);
       VV = initialize_mat_array(sl);
       LL = initialize_rk4_array(sl);
 
       for(int i = 0; i < 3; i++){
-        VVhat[i].reserve({gi.dvvh_mult,gi.rmax/fact},{gi.dvvh_mult,gi.r});
-        VV[i].reserve({gi.dvv_mult,gi.rmax/fact},{gi.dvv_mult,gi.r});
-        LL[i].reserve({gi.dvv_mult,gi.rmax/fact},{gi.dvv_mult,gi.r});
+        VVhat[i].reserve({gi.dvvh_mult,gi.r_max/fact},{gi.dvvh_mult,gi.r});
+        VV[i].reserve({gi.dvv_mult,gi.r_max/fact},{gi.dvv_mult,gi.r});
+        LL[i].reserve({gi.dvv_mult,gi.r_max/fact},{gi.dvv_mult,gi.r});
       }
-      LL[3].reserve({gi.dvv_mult,gi.rmax/fact},{gi.dvv_mult,gi.r});
+      LL[3].reserve({gi.dvv_mult,gi.r_max/fact},{gi.dvv_mult,gi.r});
 
-      tmpV.reserve({gi.dvv_mult,gi.rmax/fact},{gi.dvv_mult,gi.r});
-      tmpV2.reserve({gi.dvv_mult,gi.rmax/fact},{gi.dvv_mult,gi.r});
+      tmpV.reserve({gi.dvv_mult,gi.r_max/fact},{gi.dvv_mult,gi.r});
+      tmpV2.reserve({gi.dvv_mult,gi.r_max/fact},{gi.dvv_mult,gi.r});
 
       v = create_vec_array(gi.dvv_mult,sl);
       array<vec,3> h_v = create_vec_array(gi.dvv_mult, stloc::host);
@@ -1173,7 +1084,7 @@ struct PS_L_step_adapt : Switch_L_LS {
 
 private:
   stloc sl;
-  grid_info_reserve<3> gi;
+  mesh<3> gi;
   const blas_ops* blas;
 
   std::unique_ptr<fft3d<2>> fft;
@@ -1189,16 +1100,16 @@ private:
 
 struct PS_L_step_adapt_LS : Switch_L_LS {
 
-  PS_L_step_adapt_LS(stloc _sl, grid_info_reserve<3> _gi, const blas_ops* _blas, int _fact)
+  PS_L_step_adapt_LS(stloc _sl, mesh<3> _gi, const blas_ops* _blas, int _fact)
     : sl(_sl), gi(_gi), blas(_blas), fft(nullptr), Vhat(_sl), VVhat(_sl), LL(_sl), tmpV(_sl), tmpV2(_sl), VV(_sl), ACC(_sl), fact(_fact){
 
-      Vhat.reserve({gi.dvvh_mult,gi.rmax/fact},{gi.dvvh_mult,gi.r});
-      VVhat.reserve({gi.dvvh_mult,gi.rmax/fact},{gi.dvvh_mult,gi.r});
-      LL.reserve({gi.dvv_mult,gi.rmax/fact},{gi.dvv_mult,gi.r});
-      tmpV.reserve({gi.dvv_mult,gi.rmax/fact},{gi.dvv_mult,gi.r});
-      tmpV2.reserve({gi.dvv_mult,gi.rmax/fact},{gi.dvv_mult,gi.r});
-      VV.reserve({gi.dvv_mult,gi.rmax/fact},{gi.dvv_mult,gi.r});
-      ACC.reserve({gi.dvv_mult,gi.rmax/fact},{gi.dvv_mult,gi.r});
+      Vhat.reserve({gi.dvvh_mult,gi.r_max/fact},{gi.dvvh_mult,gi.r});
+      VVhat.reserve({gi.dvvh_mult,gi.r_max/fact},{gi.dvvh_mult,gi.r});
+      LL.reserve({gi.dvv_mult,gi.r_max/fact},{gi.dvv_mult,gi.r});
+      tmpV.reserve({gi.dvv_mult,gi.r_max/fact},{gi.dvv_mult,gi.r});
+      tmpV2.reserve({gi.dvv_mult,gi.r_max/fact},{gi.dvv_mult,gi.r});
+      VV.reserve({gi.dvv_mult,gi.r_max/fact},{gi.dvv_mult,gi.r});
+      ACC.reserve({gi.dvv_mult,gi.r_max/fact},{gi.dvv_mult,gi.r});
 
       v = create_vec_array(gi.dvv_mult,sl);
       array<vec,3> h_v = create_vec_array(gi.dvv_mult, stloc::host);
@@ -1299,7 +1210,7 @@ struct PS_L_step_adapt_LS : Switch_L_LS {
 
 private:
   stloc sl;
-  grid_info_reserve<3> gi;
+  mesh<3> gi;
   const blas_ops* blas;
 
   std::unique_ptr<fft3d<2>> fft;
@@ -1313,7 +1224,7 @@ private:
 
 struct BUG_S_step_adapt {
 
-  BUG_S_step_adapt(stloc _sl, grid_info_reserve<3> _gi, const blas_ops* _blas, int _fact )
+  BUG_S_step_adapt(stloc _sl, mesh<3> _gi, const blas_ops* _blas, int _fact )
     : sl(_sl), gi(_gi), blas(_blas), tmpSS(_sl), tmpS(_sl), tmpS2(_sl), fact(_fact) {
       
       tmpSS.resize({fact*gi.r,fact*gi.r});
@@ -1377,7 +1288,7 @@ struct BUG_S_step_adapt {
 
 private:
   stloc sl;
-  grid_info_reserve<3> gi;
+  mesh<3> gi;
   const blas_ops* blas;
 
   mat tmpSS, tmpS, tmpS2;
@@ -1438,7 +1349,7 @@ void mgs_orthcol_cpu(multi_array<double,2>& X, double w) {
 
 #endif
 
-double electric_energy(array<vec,3>& E, grid_info_reserve<3>& gi, const blas_ops& blas){
+double electric_energy(array<vec,3>& E, mesh<3>& gi, const blas_ops& blas){
   double ee = 0.0;
   if(E[0].sl == stloc::host){
     #ifdef __OPENMP__
@@ -1469,7 +1380,7 @@ double electric_energy(array<vec,3>& E, grid_info_reserve<3>& gi, const blas_ops
   return ee;
 }
 
-double norm_EF(array<vec,3>& E, grid_info_reserve<3>& gi, const blas_ops& blas){
+double norm_EF(array<vec,3>& E, mesh<3>& gi, const blas_ops& blas){
   double L2norms2[3];
 
   if(E[0].sl == stloc::host){
@@ -1499,7 +1410,7 @@ double norm_EF(array<vec,3>& E, grid_info_reserve<3>& gi, const blas_ops& blas){
   return sqrt((L2norms2[0]+L2norms2[1]+L2norms2[2])*gi.h_xx[0]*gi.h_xx[1]*gi.h_xx[2]);
 }
 
-double norm_err_EF(array<vec,3>& E1, array<vec,3>& E2, grid_info_reserve<3>& gi, const blas_ops& blas){
+double norm_err_EF(array<vec,3>& E1, array<vec,3>& E2, mesh<3>& gi, const blas_ops& blas){
   double L2norms2[3];
   if(E1[0].sl == stloc::host){
     for(int i = 0; i < 3; i++){
@@ -1544,7 +1455,7 @@ void extract_rows(mat& A, Index init, Index fin, mat& B){
 
 }
 
-void PS_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<3>& gi, vector<const double*> X0, vector<const double*> V0, double tol_inc, double tol_inc_rel, double tol_dec, double tol_dec_rel, Index min_r, string ec, bool ls, Index snapshots, const blas_ops& blas){
+void PS_adapt(double final_time, double tau, int nsteps_int, mesh<3>& gi, vector<const double*> X0, vector<const double*> V0, double tol_inc, double tol_inc_rel, double tol_dec, double tol_dec_rel, Index min_r, string ec, bool ls, Index snapshots, const blas_ops& blas){
 
   gt::start("Initialization");
   stloc sl = (CPU) ? stloc::host : stloc::device;
@@ -1553,13 +1464,13 @@ void PS_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<3
   orthogonalize gs(&blas);
 
   // Initialization
-  lr2<double> lr_sol(gi.r,gi.rmax,{gi.dxx_mult,gi.dvv_mult}, sl);
+  lr2<double> lr_sol(gi.r,gi.r_max,{gi.dxx_mult,gi.dvv_mult}, sl);
 
   if(sl == stloc::host) {
     initialize(lr_sol, X0, V0, gi.h_xx, gi.h_vv, blas);
     gstr = "cpu";
   } else {
-    lr2<double> h_lr_sol(gi.r,gi.rmax,{gi.dxx_mult,gi.dvv_mult}, stloc::host);
+    lr2<double> h_lr_sol(gi.r,gi.r_max,{gi.dxx_mult,gi.dvv_mult}, stloc::host);
     initialize(h_lr_sol, X0, V0, gi.h_xx, gi.h_vv, blas);
     lr_sol = h_lr_sol;
     gstr = "gpu";
@@ -1598,9 +1509,9 @@ void PS_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<3
     L_step_rk4 = new PS_L_step_adapt(sl, gi, &blas, 1);
   }
 
-  mat Xn({gi.dxx_mult,gi.rmax},{gi.dxx_mult,gi.r}, sl);
+  mat Xn({gi.dxx_mult,gi.r_max},{gi.dxx_mult,gi.r}, sl);
   mat Sn({gi.r,gi.r}, sl);
-  mat Vn({gi.dvv_mult,gi.rmax},{gi.dvv_mult,gi.r}, sl);
+  mat Vn({gi.dvv_mult,gi.r_max},{gi.dvv_mult,gi.r}, sl);
 
   electric_field efield(sl, gi);
 
@@ -1616,7 +1527,7 @@ void PS_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<3
   // needed for error control
   mat Kad(sl);
   if ((ec == "ef") || (ec == "ee")){
-    Kad.reserve({gi.dxx_mult,gi.rmax},{gi.dxx_mult,gi.r});
+    Kad.reserve({gi.dxx_mult,gi.r_max},{gi.dxx_mult,gi.r});
   }
   mat UUs({gi.r,gi.r}, sl);
   mat VVs({gi.r,gi.r}, sl);
@@ -1698,7 +1609,7 @@ void PS_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<3
       }
 
       if (svr >= tol_inc){
-        if (gi.r == gi.rmax){
+        if (gi.r == gi.r_max){
           contf << "j" << endl;
           cout << "Should reject and increase rank but max rank reached. Proceeding keeping max rank." << endl;
 
@@ -1898,7 +1809,7 @@ void PS_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<3
       double err_ef = norm_err_EF(Etmp, Etmp2, gi, blas);
 
       if (err_ef >= (tol_inc+norm_ef*tol_inc_rel)){
-        if (gi.r == gi.rmax){
+        if (gi.r == gi.r_max){
           contf << "j" << endl;
           cout << "Should reject and increase rank but max rank reached. Proceeding keeping max rank." << endl;
 
@@ -2100,7 +2011,7 @@ void PS_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<3
       double err_el_energy = abs(el_energy_new-el_energy_cut);
 
       if (err_el_energy >= (tol_inc+el_energy_new*tol_inc_rel)){
-        if (gi.r == gi.rmax){
+        if (gi.r == gi.r_max){
           contf << "j" << endl;
           cout << "Should reject and increase rank but max rank reached. Proceeding keeping max rank." << endl;
 
@@ -2292,11 +2203,11 @@ void PS_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<3
 
 }
 
-void BUG_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<3>& gi, vector<const double*> X0, vector<const double*> V0, double tol, bool ls, Index snapshots, const blas_ops& blas){
+void BUG_adapt(double final_time, double tau, int nsteps_int, mesh<3>& gi, vector<const double*> X0, vector<const double*> V0, double tol, bool ls, Index snapshots, const blas_ops& blas){
 
   gt::start("Initialization");
 
-  if (2*gi.r > gi.rmax){
+  if (2*gi.r > gi.r_max){
     cout << "ERROR: by construction in BUG the max rank must be at least twice the initial rank" << endl;
     exit(1);
   }
@@ -2307,13 +2218,13 @@ void BUG_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<
   orthogonalize gs(&blas);
 
   // Initialization
-  lr2<double> lr_sol(gi.r,gi.rmax/2,{gi.dxx_mult,gi.dvv_mult}, sl);
+  lr2<double> lr_sol(gi.r,gi.r_max/2,{gi.dxx_mult,gi.dvv_mult}, sl);
 
   if(sl == stloc::host) {
     initialize(lr_sol, X0, V0, gi.h_xx, gi.h_vv, blas);
     gstr = "cpu";
   } else {
-    lr2<double> h_lr_sol(gi.r,gi.rmax/2,{gi.dxx_mult,gi.dvv_mult}, stloc::host);
+    lr2<double> h_lr_sol(gi.r,gi.r_max/2,{gi.dxx_mult,gi.dvv_mult}, stloc::host);
     initialize(h_lr_sol, X0, V0, gi.h_xx, gi.h_vv, blas);
     lr_sol = h_lr_sol;
     gstr = "gpu";
@@ -2339,8 +2250,8 @@ void BUG_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<
     L_step_rk4 = new PS_L_step_adapt(sl, gi, &blas, 2);
   }
 
-  mat Xn({gi.dxx_mult,gi.rmax},{gi.dxx_mult,gi.r}, sl);
-  mat Vn({gi.dvv_mult,gi.rmax},{gi.dvv_mult,gi.r}, sl);
+  mat Xn({gi.dxx_mult,gi.r_max},{gi.dxx_mult,gi.r}, sl);
+  mat Vn({gi.dvv_mult,gi.r_max},{gi.dvv_mult,gi.r}, sl);
 
   ////
   mat Stmp({2*gi.r,2*gi.r}, sl);
@@ -2367,7 +2278,7 @@ void BUG_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<
   #ifdef __CUDA__
   vec sigma_h({2*gi.r}, stloc::host);
   #endif
-  Index newr = gi.rmax/2;
+  Index newr = gi.r_max/2;
   gt::stop("Initialization");
 
   cout.precision(8);
@@ -2522,9 +2433,9 @@ void BUG_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<
       #endif
     }
 
-    if (2*newr > gi.rmax){
+    if (2*newr > gi.r_max){
       cout << "Rank can't exceed maxrank, setting rank=rmax/2" << endl;
-      newr = gi.rmax/2;
+      newr = gi.r_max/2;
     }
     gt::stop("Choosing new rank");
 
@@ -2606,7 +2517,7 @@ void BUG_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<
   }
 }
 
-void PS_so_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<3>& gi, vector<const double*> X0, vector<const double*> V0, double tol_inc, double tol_inc_rel, double tol_dec, double tol_dec_rel, Index min_r, string ec, bool ls, Index snapshots, const blas_ops& blas){
+void PS_so_adapt(double final_time, double tau, int nsteps_int, mesh<3>& gi, vector<const double*> X0, vector<const double*> V0, double tol_inc, double tol_inc_rel, double tol_dec, double tol_dec_rel, Index min_r, string ec, bool ls, Index snapshots, const blas_ops& blas){
 
   stloc sl = (CPU) ? stloc::host : stloc::device;
   string gstr;
@@ -2614,13 +2525,13 @@ void PS_so_adapt(double final_time, double tau, int nsteps_int, grid_info_reserv
   orthogonalize gs(&blas);
 
   // Initialization
-  lr2<double> lr_sol(gi.r,gi.rmax,{gi.dxx_mult,gi.dvv_mult}, sl);
+  lr2<double> lr_sol(gi.r,gi.r_max,{gi.dxx_mult,gi.dvv_mult}, sl);
 
   if(sl == stloc::host) {
     initialize(lr_sol, X0, V0, gi.h_xx, gi.h_vv, blas);
     gstr = "cpu";
   } else {
-    lr2<double> h_lr_sol(gi.r,gi.rmax,{gi.dxx_mult,gi.dvv_mult}, stloc::host);
+    lr2<double> h_lr_sol(gi.r,gi.r_max,{gi.dxx_mult,gi.dvv_mult}, stloc::host);
     initialize(h_lr_sol, X0, V0, gi.h_xx, gi.h_vv, blas);
     lr_sol = h_lr_sol;
     gstr = "gpu";
@@ -2658,10 +2569,10 @@ void PS_so_adapt(double final_time, double tau, int nsteps_int, grid_info_reserv
     L_step_rk4 = new PS_L_step_adapt(sl, gi, &blas, 1);
   }
 
-  mat Xn({gi.dxx_mult,gi.rmax},{gi.dxx_mult,gi.r}, sl);
-  mat XnT({gi.dxx_mult,gi.rmax},{gi.dxx_mult,gi.r}, sl);
+  mat Xn({gi.dxx_mult,gi.r_max},{gi.dxx_mult,gi.r}, sl);
+  mat XnT({gi.dxx_mult,gi.r_max},{gi.dxx_mult,gi.r}, sl);
   mat Sn({gi.r,gi.r}, sl);
-  mat Vn({gi.dvv_mult,gi.rmax},{gi.dvv_mult,gi.r}, sl);
+  mat Vn({gi.dvv_mult,gi.r_max},{gi.dvv_mult,gi.r}, sl);
 
   electric_field efield(sl, gi);
 
@@ -2677,7 +2588,7 @@ void PS_so_adapt(double final_time, double tau, int nsteps_int, grid_info_reserv
   // needed for error control
   mat Kad(sl);
   if ((ec == "ef") || (ec == "ee")){
-    Kad.reserve({gi.dxx_mult,gi.rmax},{gi.dxx_mult,gi.r});
+    Kad.reserve({gi.dxx_mult,gi.r_max},{gi.dxx_mult,gi.r});
   }
   mat UUs({gi.r,gi.r}, sl);
   mat VVs({gi.r,gi.r}, sl);
@@ -2753,7 +2664,7 @@ void PS_so_adapt(double final_time, double tau, int nsteps_int, grid_info_reserv
       }
 
       if (svr >= tol_inc){
-        if (gi.r == gi.rmax){
+        if (gi.r == gi.r_max){
           contf << "j" << endl;
           cout << "Should reject and increase rank but max rank reached. Proceeding keeping max rank." << endl;
 
@@ -2932,7 +2843,7 @@ void PS_so_adapt(double final_time, double tau, int nsteps_int, grid_info_reserv
       double err_ef = norm_err_EF(Etmp, Etmp2, gi, blas);
 
       if (err_ef >= (tol_inc+norm_ef*tol_inc_rel)){
-        if (gi.r == gi.rmax){
+        if (gi.r == gi.r_max){
           contf << "j" << endl;
           cout << "Should reject and increase rank but max rank reached. Proceeding keeping max rank." << endl;
 
@@ -3112,7 +3023,7 @@ void PS_so_adapt(double final_time, double tau, int nsteps_int, grid_info_reserv
       double err_el_energy = abs(el_energy_new-el_energy_cut);
 
       if (err_el_energy >= (tol_inc+el_energy_new*tol_inc_rel)){
-        if (gi.r == gi.rmax){
+        if (gi.r == gi.r_max){
           contf << "j" << endl;
           cout << "Should reject and increase rank but max rank reached. Proceeding keeping max rank." << endl;
 
@@ -3321,11 +3232,11 @@ void PS_so_adapt(double final_time, double tau, int nsteps_int, grid_info_reserv
 
 }
 
-void BUG_so_adapt(double final_time, double tau, int nsteps_int, grid_info_reserve<3>& gi, vector<const double*> X0, vector<const double*> V0, double tol, bool ls, Index snapshots, const blas_ops& blas){
+void BUG_so_adapt(double final_time, double tau, int nsteps_int, mesh<3>& gi, vector<const double*> X0, vector<const double*> V0, double tol, bool ls, Index snapshots, const blas_ops& blas){
 
   // MIDPOINT BUG WITH 3*r AUGMENTED BASIS
 
-  if (3*gi.r > gi.rmax){
+  if (3*gi.r > gi.r_max){
     cout << "ERROR: by construction in BUG second order the max rank must be at least three times the initial rank" << endl;
     exit(1);
   }
@@ -3336,13 +3247,13 @@ void BUG_so_adapt(double final_time, double tau, int nsteps_int, grid_info_reser
   orthogonalize gs(&blas);
 
   // Initialization
-  lr2<double> lr_sol(gi.r,gi.rmax/3,{gi.dxx_mult,gi.dvv_mult}, sl);
+  lr2<double> lr_sol(gi.r,gi.r_max/3,{gi.dxx_mult,gi.dvv_mult}, sl);
 
   if(sl == stloc::host) {
     initialize(lr_sol, X0, V0, gi.h_xx, gi.h_vv, blas);
     gstr = "cpu";
   } else {
-    lr2<double> h_lr_sol(gi.r,gi.rmax/3,{gi.dxx_mult,gi.dvv_mult}, stloc::host);
+    lr2<double> h_lr_sol(gi.r,gi.r_max/3,{gi.dxx_mult,gi.dvv_mult}, stloc::host);
     initialize(h_lr_sol, X0, V0, gi.h_xx, gi.h_vv, blas);
     lr_sol = h_lr_sol;
     gstr = "gpu";
@@ -3370,12 +3281,12 @@ void BUG_so_adapt(double final_time, double tau, int nsteps_int, grid_info_reser
 
   BUG_S_step_adapt S_step_rk4_BUG1(sl, gi, &blas, 1);
 
-  mat Xn({gi.dxx_mult,gi.rmax},{gi.dxx_mult,gi.r}, sl);
-  mat XnT({gi.dxx_mult,gi.rmax/3},{gi.dxx_mult,gi.r}, sl);
-  mat FnX({gi.dxx_mult,gi.rmax/3},{gi.dxx_mult,gi.r}, sl);
-  mat Vn({gi.dvv_mult,gi.rmax},{gi.dvv_mult,gi.r}, sl);
-  mat VnT({gi.dvv_mult,gi.rmax/3},{gi.dvv_mult,gi.r}, sl);
-  mat FnV({gi.dvv_mult,gi.rmax/3},{gi.dvv_mult,gi.r}, sl);
+  mat Xn({gi.dxx_mult,gi.r_max},{gi.dxx_mult,gi.r}, sl);
+  mat XnT({gi.dxx_mult,gi.r_max/3},{gi.dxx_mult,gi.r}, sl);
+  mat FnX({gi.dxx_mult,gi.r_max/3},{gi.dxx_mult,gi.r}, sl);
+  mat Vn({gi.dvv_mult,gi.r_max},{gi.dvv_mult,gi.r}, sl);
+  mat VnT({gi.dvv_mult,gi.r_max/3},{gi.dvv_mult,gi.r}, sl);
+  mat FnV({gi.dvv_mult,gi.r_max/3},{gi.dvv_mult,gi.r}, sl);
 
   array<vec,3> v = create_vec_array(gi.dvv_mult,sl);
   v = L_step_rk4->get_v();
@@ -3409,7 +3320,7 @@ void BUG_so_adapt(double final_time, double tau, int nsteps_int, grid_info_reser
   #ifdef __CUDA__
   vec sigma_h({3*gi.r}, stloc::host);
   #endif
-  Index newr = gi.rmax/3;
+  Index newr = gi.r_max/3;
 
   cout.precision(8);
   for(Index kk=0; kk<n_steps; kk++){
@@ -3550,9 +3461,9 @@ void BUG_so_adapt(double final_time, double tau, int nsteps_int, grid_info_reser
       #endif
     }
 
-    if (3*newr > gi.rmax){
+    if (3*newr > gi.r_max){
       cout << "Rank can't exceed maxrank, setting rank=rmax/3" << endl;
-      newr = gi.rmax/3;
+      newr = gi.r_max/3;
     }
     
     // Now truncate and do all the updates
@@ -3743,9 +3654,23 @@ int main(int argc, char** argv){
   // Setup the initial value
   string problem = result["problem"].as<string>();
 
-  mfp<6> lim_xx;
-  mfp<6> lim_vv;
-  grid_info_reserve<3> gi(max_r,r, N_xx, N_vv);
+  double xmax, vmax;
+  if (problem == "ll" || problem == "nll") {
+    xmax = 4.0*M_PI;
+    vmax = 6.0;
+  } else if (problem == "ts") {
+    xmax = 10.0*M_PI;
+    vmax = 9.0;
+  } else if (problem == "bot") {
+    xmax = 20.0*M_PI/3.0;
+    vmax = 9.0;
+  } else {
+    cout << "ERROR: problem with name " << problem << " is not supported" << endl;
+    exit(1);
+  }
+  const mfp<6> lim_xx = {0.0, xmax, 0.0, xmax, 0.0, xmax};
+  const mfp<6> lim_vv = {-vmax, vmax, -vmax, vmax, -vmax, vmax};
+  mesh<3> gi(r, max_r, N_xx, N_vv, lim_xx, lim_vv);
   vec xx({gi.dxx_mult});
   vec vv({gi.dvv_mult});
   vector<const double*> X, V;
@@ -3754,10 +3679,6 @@ int main(int argc, char** argv){
     //
     // Linear Landau damping
     //
-    lim_xx = {0.0,4.0*M_PI,0.0,4.0*M_PI,0.0,4.0*M_PI};
-    lim_vv = {-6.0,6.0,-6.0,6.0,-6.0,6.0};
-    gi(lim_xx, lim_vv); 
-
     componentwise_vec_omp(gi.N_xx, [&xx, &gi](Index idx, array<Index,3> i) {
       double alpha1 = 0.01, alpha2 = 0.01, alpha3 = 0.01;
       double kappa1 = 0.5, kappa2 = 0.5, kappa3 = 0.5;
@@ -3774,10 +3695,6 @@ int main(int argc, char** argv){
     //
     // Nonlinear Landau
     //
-    lim_xx = {0.0,4.0*M_PI,0.0,4.0*M_PI,0.0,4.0*M_PI};
-    lim_vv = {-6.0,6.0,-6.0,6.0,-6.0,6.0};
-    gi(lim_xx, lim_vv); 
-
     componentwise_vec_omp(gi.N_xx, [&xx, &gi](Index idx, array<Index,3> i) {
       double alpha1 = 0.3, alpha2 = 0.3, alpha3 = 0.3;
       double kappa1 = 0.5, kappa2 = 0.5, kappa3 = 0.5;
@@ -3794,10 +3711,6 @@ int main(int argc, char** argv){
     //
     // Two-stream instability
     //
-    lim_xx = {0.0,10.0*M_PI,0.0,10.0*M_PI,0.0,10.0*M_PI};
-    lim_vv = {-9.0,9.0,-9.0,9.0,-9.0,9.0};
-    gi(lim_xx, lim_vv); 
-
     componentwise_vec_omp(gi.N_xx, [&xx, &gi](Index idx, array<Index,3> i) {
       double alpha1 = 0.001, alpha2 = 0.001, alpha3 = 0.001;
       double kappa1 = 1.0/5.0, kappa2 = 1.0/5.0, kappa3=1.0/5.0;
@@ -3816,10 +3729,6 @@ int main(int argc, char** argv){
     //
     // Bump-on-tail
     //
-    lim_xx = {0.0,20.0*M_PI/3.0,0.0,20.0*M_PI/3,0.0,20.0*M_PI/3};
-    lim_vv = {-9.0,9.0,-9.0,9.0,-9.0,9.0};
-    gi(lim_xx, lim_vv); 
-
     componentwise_vec_omp(gi.N_xx, [&xx, &gi](Index idx, array<Index,3> i) {
       double alpha = 0.03;
       double kappa = 0.3;
@@ -3834,9 +3743,6 @@ int main(int argc, char** argv){
                   (0.9*exp(-pow(v[0],2)/2)+0.2*exp(-2*pow(v[0]-4.5,2)));
     });
 
-  } else {
-    cout << "ERROR: problem with name " << problem << " is not supported" << endl;
-    exit(1);
   }
 
   X.push_back(xx.begin());
@@ -3863,9 +3769,9 @@ int main(int argc, char** argv){
 
   gt::start("Total WC time");
   if (ec == "bug"){
-    // Remark that gi.rmax is the maximum number of columns allowed. Therefore, since
+    // Remark that gi.r_max is the maximum number of columns allowed. Therefore, since
     // in BUG we look for the rank in a space of size 2*r or 3*r, the maximum rank allowed
-    // is gi.rmax/2 or gi.rmax/3
+    // is gi.r_max/2 or gi.r_max/3
     if (order == 1){
       BUG_adapt(final_time, tau, nsteps_int, gi, X, V, tol_inc, ls, snapshots, blas);
     } else if (order == 2){

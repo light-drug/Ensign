@@ -1,5 +1,6 @@
 #include <lr/lr.hpp>
 #include <generic/matrix.hpp>
+#include <mesh/mesh.hpp>
 #include <generic/storage.hpp>
 #include <lr/coefficients.hpp>
 #include <generic/kernels.hpp>
@@ -32,71 +33,6 @@ Index freq(Index k, Index n) {
     return k-n;
 }
 
-template<size_t d>
-struct grid_info {
-  Index r;
-  mind<d>  N_xx, N_vv;
-  mfp<2*d> lim_xx, lim_vv;
-  mfp<d>   h_xx, h_vv;
-  Index dxx_mult, dvv_mult, dxxh_mult, dvvh_mult;
-
-  grid_info(Index _r, mind<d> _N_xx, mind<d> _N_vv, mfp<2*d> _lim_xx, mfp<2*d> _lim_vv)
-    : r(_r), N_xx(_N_xx), N_vv(_N_vv), lim_xx(_lim_xx), lim_vv(_lim_vv) {
-
-    // compute h_xx and h_vv
-    for(int ii = 0; ii < 3; ii++){
-      Index jj = 2*ii;
-      h_xx[ii] = (lim_xx[jj+1]-lim_xx[jj])/ N_xx[ii];
-      h_vv[ii] = (lim_vv[jj+1]-lim_vv[jj])/ N_vv[ii];
-    }
-  
-    dxx_mult  = N_xx[0]*N_xx[1]*N_xx[2];
-    dvv_mult  = N_vv[0]*N_vv[1]*N_vv[2];
-    dxxh_mult = N_xx[2]*N_xx[1]*(N_xx[0]/2 + 1);
-    dvvh_mult = N_vv[2]*N_vv[1]*(N_vv[0]/2 + 1);
-  }
-
-  Index lin_idx_x(mind<d> i) const {
-    Index idx=0, stride=1;
-    for(size_t k=0;k<d;k++) {
-      idx += stride*i[k];
-      stride *= N_xx[k];
-    }
-    return idx;
-  }
-  
-  Index lin_idx_v(mind<d> i) const {
-    Index idx=0, stride=1;
-    for(size_t k=0;k<d;k++) {
-      idx += stride*i[k];
-      stride *= N_vv[k];
-    }
-    return idx;
-  }
-
-  double x(size_t k, Index i) const {
-    return lim_xx[2*k] + i*h_xx[k];
-  }
-
-  mfp<d> x(mind<d> i) const {
-    mfp<d> out;
-    for(size_t k=0;k<d;k++)
-      out[k] = x(k, i[k]);
-    return out;
-  }
-
-  double v(size_t k, Index i) const {
-    return lim_vv[2*k] + i*h_vv[k];
-  }
-
-  mfp<d> v(mind<d> i) const {
-    mfp<d> out;
-    for(size_t k=0;k<d;k++)
-      out[k] = v(k, i[k]);
-    return out;
-  }
-};
-
 array<mat,3> create_mat_array(mind<2> dim, stloc sl) {
   return {mat(dim,sl), mat(dim,sl), mat(dim,sl)};
 }
@@ -114,23 +50,6 @@ array<vec,3> create_vec_array(Index dim, stloc sl) {
 array<cvec,3> create_cvec_array(Index dim, stloc sl) {
   return {cvec({dim}, sl), cvec({dim}, sl), cvec({dim}, sl)};
 }
-
-// Note that using a std::function object has a non-negligible performance overhead
-template<class func>
-void componentwise_vec_omp(const mind<3>& N, func F) {
-  #ifdef __OPENMP__
-  #pragma omp parallel for
-  #endif
-  for(Index k = 0; k < N[2]; k++){
-    for(Index j = 0; j < N[1]; j++){
-      for(Index i = 0; i < N[0]; i++){
-        Index idx = i+j*N[0] + k*(N[0]*N[1]);
-        F(idx, {i,j,k});
-      }
-    }
-  }
-}
-
 
 template<class func>
 void componentwise_vec_fourier_omp(const mind<3>& N, func F) {
@@ -166,7 +85,7 @@ void componentwise_mat_fourier_omp(Index r, const mind<3>& N,  func F) {
 
 
 
-void diagonalize_coeff(const array<mat,3>& C1, array<cmat,3>& Tc, array<vec,3>& dc_r, const grid_info<3>& gi, diagonalization& schur) {
+void diagonalize_coeff(const array<mat,3>& C1, array<cmat,3>& Tc, array<vec,3>& dc_r, const mesh<3>& gi, diagonalization& schur) {
 
   array<mat,3> T = create_mat_array({gi.r, gi.r}, stloc::host);
 
@@ -365,7 +284,7 @@ struct PS_K_step {
     }
   }
 
-  PS_K_step(stloc _sl, grid_info<3> _gi, const blas_ops* _blas)
+  PS_K_step(stloc _sl, mesh<3> _gi, const blas_ops* _blas)
     : sl(_sl), gi(_gi), blas(_blas), fft(nullptr), Khat(_sl), Mhat(_sl), tmpXhat(_sl), schur(_gi.r) {
 
       Khat.resize({gi.dxxh_mult,gi.r});
@@ -388,7 +307,7 @@ struct PS_K_step {
 
 private:
   stloc sl;
-  grid_info<3> gi;
+  mesh<3> gi;
   const blas_ops* blas;
 
   std::unique_ptr<fft3d<2>> fft;
@@ -568,7 +487,7 @@ struct PS_L_step {
     }
   }
   
-  PS_L_step(stloc sl, grid_info<3> _gi, const blas_ops* _blas)
+  PS_L_step(stloc sl, mesh<3> _gi, const blas_ops* _blas)
     : gi(_gi), blas(_blas), Lhat(sl), Nhat(sl), tmpVhat(sl), schur(_gi.r) {
       
       Lhat.resize({gi.dvvh_mult,gi.r});
@@ -598,7 +517,7 @@ struct PS_L_step {
   }
 
 private:
-  grid_info<3> gi;
+  mesh<3> gi;
   const blas_ops* blas;
   std::unique_ptr<fft3d<2>> fft;
   array<vec,3> v, dd1_r;
@@ -736,7 +655,7 @@ private:
 
 struct coeff_C {
 
-  coeff_C(stloc sl, grid_info<3> _gi) : gi(_gi), tmpVhat(sl) {
+  coeff_C(stloc sl, mesh<3> _gi) : gi(_gi), tmpVhat(sl) {
 
     tmpVhat.resize({gi.dvvh_mult,gi.r});
 
@@ -832,7 +751,7 @@ struct coeff_C {
   }
 
 private:
-  grid_info<3> gi;
+  mesh<3> gi;
   array<vec,3> we;
   std::unique_ptr<fft3d<2>> fft;
   cmat tmpVhat;
@@ -844,7 +763,7 @@ private:
 
 struct coeff_D {
 
-  coeff_D(stloc sl, grid_info<3> _gi) : gi(_gi), tmpXhat(sl) {
+  coeff_D(stloc sl, mesh<3> _gi) : gi(_gi), tmpXhat(sl) {
 
     tmpXhat.resize({gi.dxxh_mult,gi.r});
 
@@ -914,7 +833,7 @@ struct coeff_D {
   }
 
 private:
-  grid_info<3> gi;
+  mesh<3> gi;
   array<vec,3> we;
   std::unique_ptr<fft3d<2>> fft;
   cmat tmpXhat;
@@ -926,7 +845,7 @@ private:
 
 struct electric_field {
 
-  electric_field(stloc sl, grid_info<3> _gi)
+  electric_field(stloc sl, mesh<3> _gi)
     : gi(_gi), int_V(sl), ef(sl), efhat(sl) {
 
     ef.resize({gi.dxx_mult});
@@ -992,7 +911,7 @@ struct electric_field {
   }
 
 private:
-  grid_info<3> gi;
+  mesh<3> gi;
   std::unique_ptr<fft3d<1>> fft;
   vec int_V, ef;
   cvec efhat;
@@ -1001,7 +920,7 @@ private:
 };
 
 /*
-void save_lr(string fn, const lr2<double>& lr_sol, const grid_info<3>& gi) {
+void save_lr(string fn, const lr2<double>& lr_sol, const mesh<3>& gi) {
     nc_writer ncw(fn, {gi.N_xx[0], gi.N_xx[1], gi.N_xx[2], gi.N_vv[0], gi.N_vv[1], gi.N_vv[2], gi.r}, {"x", "y", "z", "v", "w", "u", "r"});
     ncw.add_var("r", {"r"});
     ncw.add_var("x", {"x"});
@@ -1049,7 +968,7 @@ void save_lr(string fn, const lr2<double>& lr_sol, const grid_info<3>& gi) {
     ncw.write("V", lr_sol.V.data());
 }
 */
-void integration_first_order(double final_time, double tau, int nsteps_split, int nsteps_ei, int nsteps_rk4, const grid_info<3>& gi, vector<const double*> X0, vector<const double*> V0, Index snapshots, const blas_ops& blas){
+void integration_first_order(double final_time, double tau, int nsteps_split, int nsteps_ei, int nsteps_rk4, const mesh<3>& gi, vector<const double*> X0, vector<const double*> V0, Index snapshots, const blas_ops& blas){
 
   stloc sl = (CPU) ? stloc::host : stloc::device;
 
@@ -1270,7 +1189,7 @@ int main(int argc, char** argv){
     //
     mfp<6> lim_xx = {0.0,4.0*M_PI,0.0,4.0*M_PI,0.0,4.0*M_PI}; // Limits for box [ax,bx] x [ay,by] x [az,bz] {ax,bx,ay,by,az,bz}
     mfp<6> lim_vv = {-6.0,6.0,-6.0,6.0,-6.0,6.0}; // Limits for box [av,bv] x [aw,bw] x [au,bu] {av,bv,aw,bw,au,bu}
-    grid_info<3> gi(r, N_xx, N_vv, lim_xx, lim_vv); 
+    mesh<3> gi(r, N_xx, N_vv, lim_xx, lim_vv);
 
     
 
@@ -1299,7 +1218,7 @@ int main(int argc, char** argv){
     //
     mfp<6> lim_xx = {0.0,10.0*M_PI,0.0,10.0*M_PI,0.0,10.0*M_PI};
     mfp<6> lim_vv = {-9.0,9.0,-9.0,9.0,-9.0,9.0};
-    grid_info<3> gi(r, N_xx, N_vv, lim_xx, lim_vv); 
+    mesh<3> gi(r, N_xx, N_vv, lim_xx, lim_vv);
 
     vec xx({gi.dxx_mult});
     componentwise_vec_omp(gi.N_xx, [&xx, &gi](Index idx, array<Index,3> i) {

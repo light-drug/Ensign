@@ -72,20 +72,6 @@ double integrate_x(const vec& n, const grid_info& gi) {
   return s;
 }
 
-// Note that using a std::function object has a non-negligible performance overhead
-template<class func>
-void componentwise_vec_omp(const mind<2>& N, func F) {
-  #ifdef __OPENMP__
-  #pragma omp parallel for
-  #endif
-  for(Index j = 0; j < N[1]; j++){
-    for(Index i = 0; i < N[0]; i++){
-      Index idx = i+j*N[0];
-      F(idx, {i,j});
-    }
-  }
-}
-
 template<class func>
 void componentwise_mat_fourier_omp(Index r, const mind<2>& N,  func F) {
   #ifdef __OPENMP__

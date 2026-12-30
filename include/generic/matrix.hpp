@@ -142,7 +142,57 @@ private:
   #endif
 };
 
-
 } // namespace Matrix
+
+/** Visit each grid point as F(linear_index, indices), with axis 0 fastest.
+ *  Calls for different points can run concurrently when OpenMP is enabled.
+ */
+template<class func>
+void componentwise_vec_omp(const array<Index,1>& N, func F) {
+  #ifdef __OPENMP__
+  #pragma omp parallel for
+  #endif
+  for(Index i = 0; i < N[0]; ++i) {
+    Index idx = i;
+    F(idx, array<Index,1>{i});
+  }
+}
+
+template<class func>
+void componentwise_vec_omp(const array<Index,2>& N, func F) {
+  #ifdef __OPENMP__
+  #pragma omp parallel for
+  #endif
+  for(Index j = 0; j < N[1]; ++j) {
+    for(Index i = 0; i < N[0]; ++i) {
+      Index idx = i + j*N[0];
+      F(idx, array<Index,2>{i,j});
+    }
+  }
+}
+
+template<class func>
+void componentwise_vec_omp(const array<Index,3>& N, func F) {
+  #ifdef __OPENMP__
+  #pragma omp parallel for
+  #endif
+  for(Index k = 0; k < N[2]; ++k) {
+    for(Index j = 0; j < N[1]; ++j) {
+      for(Index i = 0; i < N[0]; ++i) {
+        Index idx = i + j*N[0] + k*(N[0]*N[1]);
+        F(idx, array<Index,3>{i,j,k});
+      }
+    }
+  }
+}
+
+/** Visit all r columns at each grid point as F(linear_index, indices, column). */
+template<class func>
+void componentwise_mat_omp(const array<Index,1>& N, Index r, func F) {
+  componentwise_vec_omp(N, [&](Index idx, array<Index,1> i) {
+    for(Index ri = 0; ri < r; ++ri)
+      F(idx, i, ri);
+  });
+}
 
 } // namespace Ensign

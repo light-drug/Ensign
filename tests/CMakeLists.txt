@@ -96,6 +96,17 @@ endif()
 
 if(NOT ${CUDA_ENABLED})
 #
+# Phase-space mesh test
+#
+add_executable(mesh mesh.cpp)
+target_link_libraries(mesh Ensign::Ensign Catch2::Catch2WithMain)
+add_test(NAME mesh COMMAND mesh)
+if(${SanitizerTests})
+    target_compile_options(mesh PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(mesh PRIVATE -fsanitize=address,undefined)
+endif()
+
+#
 # Interpolatory LR test
 #
 add_executable(interpolatory interpolatory.cpp)

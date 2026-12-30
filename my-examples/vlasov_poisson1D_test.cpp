@@ -1,5 +1,6 @@
 #include <lr/lr.hpp>
 #include <generic/matrix.hpp>
+#include <mesh/mesh.hpp>
 #include <generic/storage.hpp>
 #include <lr/coefficients.hpp>
 #include <generic/kernels.hpp>
@@ -28,108 +29,11 @@ using vec  = Ensign::multi_array<double,1>;
 using cmat = Ensign::multi_array<complex<double>,2>;
 using cvec = Ensign::multi_array<complex<double>,1>;
 
-template<class func>
-void componentwise_vec_omp(const mind<1>& N, func F) {
-  #ifdef __OPENMP__
-  #pragma omp parallel for
-  #endif
-  for(Index i = 0; i < N[0]; i++){
-    Index idx = i;
-    F(idx, {i});
-  }
-};
-
-template<class func>
-void componentwise_mat_omp(const mind<1>& N, 
-                          const Index& r,
-                          func F) {
-  #ifdef __OPENMP__
-  #pragma omp parallel for
-  #endif
-  for(Index i = 0; i < N[0]; i++) {
-    for (Index ri = 0; ri < r; ri++)
-    {
-      Index idx = i;
-      F(idx, {i}, ri);
-    };
-  };
-};
-
-template<size_t d>
-struct grid_info {
-  Index r;
-  mind<d> N_xx; // x维度网格点数量
-  mind<d> N_vv; // v维度网格点数量
-  mfp<2*d> lim_xx, lim_vv; // x维度和v维度的边界
-  mfp<d>   h_xx, h_vv; // x维度和v维度的网格间距
-  Index dxx_mult, dvv_mult; // x维度和v维度的网格点总数
-  // Index dxxh_mult, dvvh_mult; 
-
-  grid_info(Index r_, mind<d> N_xx_, mind<d> N_vv_, 
-            mfp<2*d> lim_xx_, mfp<2*d> lim_vv_)
-    : r(r_), N_xx(N_xx_), N_vv(N_vv_), 
-              lim_xx(lim_xx_), lim_vv(lim_vv_) 
-  {
-
-    // compute h_xx and h_vv
-    dxx_mult = 1;
-    dvv_mult = 1;
-    for(size_t ii = 0; ii < d; ii++){
-      Index jj = 2*ii;
-      h_xx[ii] = (lim_xx[jj+1]-lim_xx[jj])/ N_xx[ii];
-      h_vv[ii] = (lim_vv[jj+1]-lim_vv[jj])/ N_vv[ii];
-
-      dxx_mult *= N_xx[ii];
-      dvv_mult *= N_vv[ii];
-    }
-  
-    // dxxh_mult = (N_xx[0]/2 + 1) * (dxx_mult/N_xx[0]);
-    // dvvh_mult = (N_vv[0]/2 + 1) * (dvv_mult/N_vv[0]);
-  }
-
-  Index lin_idx_x(mind<d> i) const {
-    Index idx=0, stride=1;
-    for(size_t k=0;k<d;k++) {
-      idx += stride*i[k];
-      stride *= N_xx[k];
-    }
-    return idx;
-  }
-  
-  Index lin_idx_v(mind<d> i) const {
-    Index idx=0, stride=1;
-    for(size_t k=0;k<d;k++) {
-      idx += stride*i[k];
-      stride *= N_vv[k];
-    }
-    return idx;
-  }
-
-  double x(size_t k, Index i) const {
-    return lim_xx[2*k] + i*h_xx[k];
-  }
-
-  mfp<d> x(mind<d> i) const {
-    mfp<d> out;
-    for(size_t k=0;k<d;k++)
-      out[k] = x(k, i[k]);
-    return out;
-  }
-
-  double v(size_t k, Index i) const {
-    return lim_vv[2*k] + i*h_vv[k];
-  }
-
-  mfp<d> v(mind<d> i) const {
-    mfp<d> out;
-    for(size_t k=0;k<d;k++)
-      out[k] = v(k, i[k]);
-    return out;
-  }
-};
+using Ensign::componentwise_vec_omp;
+using Ensign::componentwise_mat_omp;
 
 struct coeff_C {
-coeff_C(stloc sl, grid_info<1> _mesh) : 
+coeff_C(stloc sl, Ensign::mesh<1> _mesh) :
         mesh(_mesh)
 {
   weights_plus.resize({mesh.dvv_mult});
@@ -183,7 +87,7 @@ void operator()(mat& V, mat& C1_plus_wind, mat& C1_neg_wind,
 
 private:
 
-  grid_info<1> mesh;
+  Ensign::mesh<1> mesh;
   vec weights_plus;
   vec weights_neg;
   mat dV_plus_wind;
@@ -192,7 +96,7 @@ private:
 };
 
 struct coeff_D {
-coeff_D(stloc sl, grid_info<1> _mesh) : 
+coeff_D(stloc sl, Ensign::mesh<1> _mesh) :
         mesh(_mesh)
 {
   weights_plus.resize({mesh.dxx_mult});
@@ -242,7 +146,7 @@ void operator()(mat& X, const vec& E,
 
 private:
 
-  grid_info<1> mesh;
+  Ensign::mesh<1> mesh;
   vec weights_plus;
   vec weights_neg;
   mat dX_plus_wind;
@@ -251,7 +155,7 @@ private:
 };
 
 struct electric_field {
-  electric_field(stloc sl, grid_info<1> _mesh)
+  electric_field(stloc sl, Ensign::mesh<1> _mesh)
     : mesh(_mesh), solver(mesh.dxx_mult), int_V({mesh.r}), phi({mesh.dxx_mult}) {
     const Index n = mesh.dxx_mult;
     const double hx = mesh.h_xx[0];
@@ -293,12 +197,12 @@ struct electric_field {
   }
 
 private:
-  grid_info<1> mesh;
+  Ensign::mesh<1> mesh;
   Ensign::Matrix::lu_solver<double> solver;
   vec int_V, phi;
 };
 
-double setdt(const grid_info<1>& mesh, 
+double setdt(const Ensign::mesh<1>& mesh,
             const double& cfl,
             const vec& E)
 {
@@ -317,7 +221,7 @@ double setdt(const grid_info<1>& mesh,
 };
 
 struct KSL_K_step {
-  KSL_K_step(stloc _sl, grid_info<1> _mesh, const Ensign::Matrix::blas_ops* _blas)
+  KSL_K_step(stloc _sl, Ensign::mesh<1> _mesh, const Ensign::Matrix::blas_ops* _blas)
     : mesh(_mesh), blas(_blas),
       dK_plus_wind({mesh.dxx_mult, mesh.r}),
       dK_neg_wind({mesh.dxx_mult, mesh.r}),
@@ -369,14 +273,14 @@ struct KSL_K_step {
   }
 
 private:
-  grid_info<1> mesh;
+  Ensign::mesh<1> mesh;
   const Ensign::Matrix::blas_ops* blas;
   mat dK_plus_wind, dK_neg_wind;
   mat transport_plus, transport_neg, rhs;
 };
 
 struct KSL_S_step {
-  KSL_S_step(stloc _sl, grid_info<1> _mesh, const Ensign::Matrix::blas_ops* _blas)
+  KSL_S_step(stloc _sl, Ensign::mesh<1> _mesh, const Ensign::Matrix::blas_ops* _blas)
     : mesh(_mesh), blas(_blas),
       transport_v_plus({mesh.r, mesh.r}), 
       transport_v_neg({mesh.r, mesh.r}), 
@@ -417,7 +321,7 @@ struct KSL_S_step {
   }
 
 private:
-  grid_info<1> mesh;
+  Ensign::mesh<1> mesh;
   const Ensign::Matrix::blas_ops* blas;
   mat transport_v_plus, transport_v_neg;
   mat transport_E_plus, transport_E_neg;
@@ -425,7 +329,7 @@ private:
 };
 
 struct KSL_L_step {
-  KSL_L_step(stloc _sl, grid_info<1> _mesh, const Ensign::Matrix::blas_ops* _blas)
+  KSL_L_step(stloc _sl, Ensign::mesh<1> _mesh, const Ensign::Matrix::blas_ops* _blas)
     : mesh(_mesh), blas(_blas),
       dL_plus_wind({mesh.dvv_mult, mesh.r}),
       dL_neg_wind({mesh.dvv_mult, mesh.r}),
@@ -473,7 +377,7 @@ struct KSL_L_step {
   }
 
 private:
-  grid_info<1> mesh;
+  Ensign::mesh<1> mesh;
   const Ensign::Matrix::blas_ops* blas;
   mat dL_plus_wind, dL_neg_wind, transport_neg, rhs;
 };
@@ -577,7 +481,7 @@ int main(int argc, char** argv)
   mfp<dim2> lim_xx = {x1, x2}; // Limits for box [x1,x2] {x1,x2}
   mfp<dim2> lim_vv = {v1, v2}; // Limits for box [v1,v2] {v1,v2}
   Index r = rank;
-  grid_info<dim> mesh(r, N_xx, N_vv, lim_xx, lim_vv);
+  Ensign::mesh<dim> mesh(r, N_xx, N_vv, lim_xx, lim_vv);
 
   vec fx({mesh.dxx_mult});
   vec fv({mesh.dvv_mult});
